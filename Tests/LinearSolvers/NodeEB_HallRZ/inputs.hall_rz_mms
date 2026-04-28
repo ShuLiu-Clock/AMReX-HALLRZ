@@ -1,0 +1,46 @@
+# Hall-thruster RZ grid-aligned EB Phase B MMS solve.
+# Uses EB2 single-valued cut-cell bndryArea/normal and Stage 1
+# setEBInhomogNeumann redistribution path.  Physical Robin is off.
+
+n_cell_r = 64
+n_cell_z = 64
+max_grid_size = 256
+max_coarsening_level = 4
+
+r_lo = 0.0
+r_hi = 1.0
+z_lo = 0.0
+z_hi = 1.0
+
+# Must lie exactly on cell faces for the chosen grid.
+hall_lob = 0.25
+hall_hib = 0.75
+hall_out = 0.50
+
+hall_print_geometry = 0
+hall_check_eb2 = 0
+hall_align_tol = 1.e-12
+# Hall geometry is analytic.  Provide exact nodal EB geometry on all aligned
+# MG levels instead of using generic coarsenEBNodalGeometry.
+hall_use_analytic_coarse_geom = 1
+hall_diag_coarse = 0
+hall_diag_coarse_max_level = 8
+
+do_solve = 1
+sigma = 1.0
+eb_gn_scale = 1.0
+eb_len_mode = 1
+eb_flux_scale = 1.0
+diag_eb_flux_balance = 1
+
+eb_fvm_rz_metric_mode = 1
+eb_fvm_rz_geom_weighted = 0
+# Conservative Stage 1 RZ cut-EB coarse-stop knob.  HallRZ primarily relies on
+# user-provided analytic coarse geometry; this remains as a generic fallback.
+eb_fvm_rz_cut_coarsen_stop_tau = 0.5
+
+verbose = 1
+bottom_verbose = 0
+max_iter = 300
+rel_tol = 1.e-11
+abs_tol = 0.0

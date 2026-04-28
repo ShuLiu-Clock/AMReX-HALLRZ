@@ -1,0 +1,48 @@
+# Hall-thruster RZ grid-aligned EB Phase C MMS solve: r-hi physical Robin only.
+# EB Neumann still uses EB2 single-valued cut-cell g_EB and Stage 1 redistribution.
+
+n_cell_r = 64
+n_cell_z = 64
+max_grid_size = 32
+max_coarsening_level = 4
+
+r_lo = 0.0
+r_hi = 1.0
+z_lo = 0.0
+z_hi = 1.0
+
+hall_lob = 0.25
+hall_hib = 0.75
+hall_out = 0.50
+
+hall_print_geometry = 0
+hall_check_eb2 = 0
+hall_align_tol = 1.e-12
+hall_use_analytic_coarse_geom = 1
+hall_diag_coarse = 0
+hall_diag_coarse_max_level = 8
+
+# Phase C2: only r-hi Robin.  z-hi remains Dirichlet anchoring.
+hall_robin_zhi = 0
+hall_robin_a_zhi = 1.0
+hall_robin_b_zhi = 1.0
+hall_robin_rhi = 1
+hall_robin_a_rhi = 1.0
+hall_robin_b_rhi = 1.0
+
+do_solve = 1
+sigma = 1.0
+eb_gn_scale = 1.0
+eb_len_mode = 1
+eb_flux_scale = 1.0
+diag_eb_flux_balance = 1
+
+eb_fvm_rz_metric_mode = 1
+eb_fvm_rz_geom_weighted = 0
+eb_fvm_rz_cut_coarsen_stop_tau = 0.5
+
+verbose = 1
+bottom_verbose = 0
+max_iter = 300
+rel_tol = 1.e-11
+abs_tol = 0.0

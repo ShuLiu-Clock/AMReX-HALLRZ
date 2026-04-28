@@ -71,6 +71,10 @@ foreach(D IN LISTS AMReX_SPACEDIM)
           MLMG/AMReX_MLEBNodeFDLaplacian.cpp
           MLMG/AMReX_MLEBNodeFDLap_K.H
           MLMG/AMReX_MLEBNodeFDLap_${D}D_K.H
+          MLMG/AMReX_MLEBNodeFVLaplacian.H
+          MLMG/AMReX_MLEBNodeFVLaplacian.cpp
+          MLMG/AMReX_MLEBNodeFVLap_K.H
+          MLMG/AMReX_MLEBNodeFVLap_${D}D_K.H
           MLMG/AMReX_MLNodeTensorLaplacian.H
           MLMG/AMReX_MLNodeTensorLaplacian.cpp
           MLMG/AMReX_MLNodeTensorLap_K.H

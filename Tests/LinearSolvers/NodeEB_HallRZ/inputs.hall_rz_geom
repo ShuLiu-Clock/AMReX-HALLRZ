@@ -1,0 +1,22 @@
+# Hall-thruster RZ grid-aligned EB geometry-only diagnostic.
+# This phase only generates analytic planar nodal EB geometry and prints maps.
+
+n_cell_r = 8
+n_cell_z = 8
+
+r_lo = 0.0
+r_hi = 1.0
+z_lo = 0.0
+z_hi = 1.0
+
+# Must lie exactly on cell faces for the chosen grid.
+hall_lob = 0.25
+hall_hib = 0.75
+hall_out = 0.50
+
+hall_print_geometry = 1
+hall_align_tol = 1.e-12
+
+hall_check_eb2 = 1
+
+do_solve = 0

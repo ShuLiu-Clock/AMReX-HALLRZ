@@ -886,7 +886,6 @@ void mlndlap_set_dot_mask (Box const& bx, Array4<Real> const& dmsk,
         }}
     }
 }
-
 }
 
 #endif

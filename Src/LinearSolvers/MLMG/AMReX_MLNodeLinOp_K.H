@@ -96,6 +96,27 @@ void mlndlap_applybc (Box const& vbx, Array4<T> const& phi, Box const& domain,
     mlndlap_bc_doit(vbx, phi, domain, bflo, bfhi);
 }
 
+template <typename T>
+void mlndlap_applybc_rz (Box const& vbx, Array4<T> const& phi, Box const& domain,
+                         GpuArray<LinOpBCType, AMREX_SPACEDIM> bclo,
+                         GpuArray<LinOpBCType, AMREX_SPACEDIM> bchi,
+                         Real dr, Real rlo) noexcept
+{
+    GpuArray<bool,AMREX_SPACEDIM> bflo{{AMREX_D_DECL(bclo[0] == LinOpBCType::Neumann ||
+                                                     bclo[0] == LinOpBCType::inflow,
+                                                     bclo[1] == LinOpBCType::Neumann ||
+                                                     bclo[1] == LinOpBCType::inflow,
+                                                     bclo[2] == LinOpBCType::Neumann ||
+                                                     bclo[2] == LinOpBCType::inflow)}};
+    GpuArray<bool,AMREX_SPACEDIM> bfhi{{AMREX_D_DECL(bchi[0] == LinOpBCType::Neumann ||
+                                                     bchi[0] == LinOpBCType::inflow,
+                                                     bchi[1] == LinOpBCType::Neumann ||
+                                                     bchi[1] == LinOpBCType::inflow,
+                                                     bchi[2] == LinOpBCType::Neumann ||
+                                                     bchi[2] == LinOpBCType::inflow)}};
+    mlndlap_bc_doit_rz(vbx, phi, domain, bflo, bfhi, dr, rlo);
+}
+
 }
 
 #if (AMREX_SPACEDIM == 1)

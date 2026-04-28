@@ -38,9 +38,19 @@ public:
         m_smooth_num_sweeps = nsweeps;
     }
 
-    void setLevelBC (int /*amrlev*/, const MultiFab* /*levelbcdata*/,
-                     const MultiFab* = nullptr, const MultiFab* = nullptr,
-                     const MultiFab* = nullptr) final {}
+    // Boundary input layout:
+    // levelbcdata (inhomogeneous Neumann): nComp must be 2*AMREX_SPACEDIM*ncomp
+    // with face components ordered as [xlo, xhi, ylo, yhi, zlo, zhi]
+    // (for each scalar component).
+    // robinbc_a/b/f: same face-component layout as levelbcdata.
+    void setLevelBC (int amrlev, const MultiFab* levelbcdata,
+                     const MultiFab* robinbc_a = nullptr,
+                     const MultiFab* robinbc_b = nullptr,
+                     const MultiFab* robinbc_f = nullptr) override;
+
+    // Check if this BC type is active on any domain face
+    [[nodiscard]] bool hasInhomogNeumannBC () const noexcept;
+    [[nodiscard]] bool hasRobinBC () const noexcept;
 
     void apply (int amrlev, int mglev, MultiFab& out, MultiFab& in, BCMode bc_mode,
                         StateMode s_mode, const MLMGBndry* bndry=nullptr) const final;
@@ -159,6 +169,35 @@ protected:
     int m_smooth_num_sweeps = 2;
 #endif
     mutable bool m_in_solution_mode = true;
+    int m_rz = false;
+
+    // Boundary condition data storage
+    // m_inhomog_neumann_bcval: stores face-resolved inhomogeneous Neumann
+    //                          boundary values on nodal grids. Component layout:
+    //                          [xlo, xhi, ylo, yhi, zlo, zhi] per scalar component.
+    //                          Convention: g is directional derivative along the
+    //                          positive coordinate axis (+x_i), NOT outward-normal.
+    Vector<std::unique_ptr<MultiFab>> m_inhomog_neumann_bcval;
+    // m_robin_bcval: stores face-resolved Robin BC coefficients
+    //                (a, b, f in a*phi + b*dphi/dn = f), with component layout
+    //                [xlo(a,b,f), xhi(a,b,f), ylo(a,b,f), yhi(a,b,f), zlo(a,b,f), zhi(a,b,f)].
+    //                only stored on nodes adjacent to Robin boundary faces.
+    Vector<std::unique_ptr<MultiFab>> m_robin_bcval;
+    // Robin BC coefficients on all mg levels, generated from mglev=0 data.
+    Vector<Vector<std::unique_ptr<MultiFab>>> m_robin_bcval_mg;
+    // Robin boundary masks on all mg levels.
+    // Component layout (2*AMREX_SPACEDIM):
+    // 0:x-lo, 1:x-hi, 2:y-lo, 3:y-hi, 4:z-lo, 5:z-hi.
+    // m_robin_true_mask  : user-specified Robin locations before degeneration.
+    // m_robin_active_mask: Robin locations after degeneration test (still Robin).
+    Vector<Vector<std::unique_ptr<iMultiFab>>> m_robin_true_mask;
+    Vector<Vector<std::unique_ptr<iMultiFab>>> m_robin_active_mask;
+    // Flags to track which BC types are active
+    Vector<Array<bool, AMREX_SPACEDIM>> m_has_inhomog_neumann_lo;
+    Vector<Array<bool, AMREX_SPACEDIM>> m_has_inhomog_neumann_hi;
+    Vector<Array<bool, AMREX_SPACEDIM>> m_has_robin_lo;
+    Vector<Array<bool, AMREX_SPACEDIM>> m_has_robin_hi;
+    Real m_robin_eta_dirichlet = 1.e8_rt;
 
 private:
     bool m_is_bottom_singular = false;

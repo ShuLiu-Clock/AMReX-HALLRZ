@@ -1,0 +1,60 @@
+# Minimal SPT-100-like HallRZ PIC-source smoke.
+# Reuses NodeEB_HallRZ solver/test helper code; output is summary-only by default.
+
+n_cell_r = 140
+n_cell_z = 160
+max_grid_size = 32
+max_coarsening_level = 8
+
+r_lo = 0.0
+r_hi = 0.070
+z_lo = 0.0
+z_hi = 0.080
+
+hall_lob = 0.035
+hall_hib = 0.050
+hall_out = 0.040
+
+hall_verbosity = 0
+hall_print_geometry = 0
+hall_check_eb2 = 0
+hall_align_tol = 1.e-12
+hall_use_analytic_coarse_geom = 1
+hall_diag_coarse = 0
+
+hall_pic_source_smoke = 1
+hall_source_mode = 1
+hall_source_amp = 1.0
+hall_source_lambda_r = 0.004
+hall_source_lambda_z = 0.006
+hall_source_exit_lambda = 0.003
+hall_vary_source = 1
+hall_source_alpha = 0.02
+hall_source_period = 50
+hall_repeat_solve = 1
+hall_repeat_count = 50
+
+# Axis Neumann, inlet Dirichlet(0), r-hi/z-hi Robin(0).
+hall_robin_zhi = 1
+hall_robin_a_zhi = 1.0
+hall_robin_b_zhi = 1.0
+hall_robin_rhi = 1
+hall_robin_a_rhi = 1.0
+hall_robin_b_rhi = 1.0
+
+do_solve = 1
+sigma = 1.0
+eb_gn_scale = 1.0
+eb_len_mode = 1
+eb_flux_scale = 1.0
+diag_eb_flux_balance = 1
+
+eb_fvm_rz_metric_mode = 1
+eb_fvm_rz_geom_weighted = 0
+eb_fvm_rz_cut_coarsen_stop_tau = 0.5
+
+verbose = 0
+bottom_verbose = 0
+max_iter = 300
+rel_tol = 1.e-8
+abs_tol = 0.0

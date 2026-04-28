@@ -1,0 +1,29 @@
+# 2D cut-cell EB: homogeneous EB Neumann (gn=0), mixed outer D/N
+
+n_cell = 64
+max_grid_size = 256
+
+sigma = 1.0
+x_lo = 0.0
+x_hi = 1.0
+y_lo = 0.0
+y_hi = 1.0
+
+eb_line_k = 0.0
+eb_line_b = 0.80
+eb_gn_scale = 0.0
+
+# Legacy mixed mode:
+# x-lo/y-lo Dirichlet, x-hi/y-hi inhomogeneous Neumann
+bc_mode = 0
+
+verbose = 2
+bottom_verbose = 0
+max_iter = 800
+rel_tol = 1.0e-12
+abs_tol = 0.0
+do_solve = 1
+
+# Constant exact solution => all Neumann data are 0 and Dirichlet is exact constant.
+exact_model = 0
+phi_c0 = 0.2

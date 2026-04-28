@@ -1,0 +1,59 @@
+# RZ no-axis + line cut EB + inhomogeneous EB Neumann
+# Coordinates: x=r, y=z. Planar EB geometry; kernel applies RZ r-metric.
+
+n_cell = 64
+max_grid_size = 256
+
+sigma = 1.0
+x_lo = 0.2
+x_hi = 1.1
+y_lo = 0.0
+y_hi = 1.0
+
+rz_mode = 1
+eb_fvm_rz_metric_mode = 1
+eb_fvm_rz_geom_weighted = 0
+# Conservative temporary RZ cut-EB MG stop; not a final coarse-operator fix.
+eb_fvm_rz_cut_coarsen_stop_tau = 0.5
+
+# EB line: z = k*r + b; fluid is below the line.
+eb_line_k = 0.0
+eb_line_b = 0.83
+eb_gn_scale = 1.0
+eb_len_mode = 1
+eb_flux_scale = 1.0
+
+# x-lo/z-lo Dirichlet, x-hi/z-hi inhomogeneous Neumann.
+bc_mode = 0
+
+verbose = 2
+bottom_verbose = 0
+max_iter = 800
+rel_tol = 1.0e-12
+abs_tol = 0.0
+do_solve = 1
+
+# Nontrivial RZ MMS. RZ source is lap_cart(phi) + dphi_dr/r.
+exact_model = 1
+phi_c0 = 0.2
+phi_ax = 0.7
+phi_ay = -0.35
+phi_ax2 = 0.35
+phi_axy = 0.11
+phi_ay2 = -0.22
+phi_ay3 = 0.0
+phi_trig_amp = 0.15
+phi_kx = 1.0
+phi_ky = 1.0
+phi_phase_x = 0.0
+phi_phase_y = 0.0
+
+# RZ no-axis + EB Neumann + one active physical Robin face.
+# Face types: 0=Dirichlet, 1=inhomogeneous Neumann, 2=Robin.
+bc_xlo_type = 0
+bc_xhi_type = 1
+bc_ylo_type = 2
+bc_yhi_type = 1
+robin_a_ylo = 1.0
+robin_b_ylo = 1.0
+robin_f_scale_ylo = 1.0
