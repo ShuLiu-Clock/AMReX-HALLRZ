@@ -6,6 +6,7 @@
 #include <AMReX_GpuAtomic.H>
 #include <AMReX_Reduce.H>
 #include <AMReX_ParmParse.H>
+#include <array>
 #include <fstream>
 #include <vector>
 #include <algorithm>
@@ -1281,10 +1282,12 @@ MLEBNodeFVLaplacian::restriction (int amrlev, int cmglev, MultiFab& crse, MultiF
 
     MultiFab* pcrse = (need_parallel_copy) ? &cfine : &crse;
     const iMultiFab& dmsk = *m_dirichlet_mask[amrlev][cmglev-1];
+    const iMultiFab& cdmsk_src = *m_dirichlet_mask[amrlev][cmglev];
     bool const do_eb_fvm = useEBFVM(amrlev, cmglev-1);
     int use_induced_mass = 0;
     int use_integral_residual = 0;
     int p_mode = 0;
+    int skip_coarse_covered = 0;
 #ifdef AMREX_USE_EB
     use_induced_mass = m_eb_fvm_restriction_use_induced_mass ? 1 : 0;
     use_integral_residual =
@@ -1296,11 +1299,14 @@ MLEBNodeFVLaplacian::restriction (int amrlev, int cmglev, MultiFab& crse, MultiF
     p_mode = (m_eb_fvm_p_mode < 0)
         ? (is_periodic ? 0 : 1)
         : amrex::max(0, amrex::min(m_eb_fvm_p_mode, 2));
+    skip_coarse_covered = m_eb_fvm_transfer_skip_coarse_covered ? 1 : 0;
 #endif
     MultiFab const* fgeom_mf = nullptr;
     MultiFab const* cgeom_mf = nullptr;
     std::unique_ptr<MultiFab> fgeom_aligned;
     std::unique_ptr<MultiFab> cgeom_aligned;
+    std::unique_ptr<iMultiFab> cdmsk_aligned;
+    iMultiFab const* cdmsk = &cdmsk_src;
 #ifdef AMREX_USE_EB
     if (do_eb_fvm) {
         fgeom_mf = m_eb_node_geom[amrlev][cmglev-1].get();
@@ -1328,6 +1334,18 @@ MLEBNodeFVLaplacian::restriction (int amrlev, int cmglev, MultiFab& crse, MultiF
                                         cgeom_mf->nGrowVect(), cgeom_aligned->nGrowVect(),
                                         m_geom[amrlev][cmglev].periodicity());
             cgeom_mf = cgeom_aligned.get();
+        }
+        if (cdmsk->boxArray() != pcrse->boxArray() ||
+            cdmsk->DistributionMap() != pcrse->DistributionMap())
+        {
+            cdmsk_aligned = std::make_unique<iMultiFab>(
+                pcrse->boxArray(), pcrse->DistributionMap(), cdmsk->nComp(),
+                cdmsk->nGrowVect());
+            cdmsk_aligned->setVal(0);
+            cdmsk_aligned->ParallelCopy(*cdmsk, 0, 0, cdmsk->nComp(),
+                                        cdmsk->nGrowVect(), cdmsk_aligned->nGrowVect(),
+                                        m_geom[amrlev][cmglev].periodicity());
+            cdmsk = cdmsk_aligned.get();
         }
     }
 #endif
@@ -1357,11 +1375,13 @@ MLEBNodeFVLaplacian::restriction (int amrlev, int cmglev, MultiFab& crse, MultiF
             if (do_eb_fvm) {
                 Array4<Real const> const& gfab = fgeom_mf->const_array(mfi);
                 Array4<Real const> const& cgfab = cgeom_mf->const_array(mfi);
+                Array4<int const> const& cmfab = cdmsk->const_array(mfi);
                 AMREX_HOST_DEVICE_PARALLEL_FOR_3D(bx, i, j, k,
                 {
 #if (AMREX_SPACEDIM == 2)
-                    mlebndfvlap_fvm_restriction(i,j,k,cfab,ffab,mfab,gfab,cgfab,
+                    mlebndfvlap_fvm_restriction(i,j,k,cfab,ffab,mfab,cmfab,gfab,cgfab,
                                                 use_induced_mass,use_integral_residual,p_mode,
+                                                skip_coarse_covered,
                                                 flo,fhi,jflo,jfhi,clo,chi,jclo,jchi,per0,per1);
 #else
                     mlebndfvlap_fvm_restriction(i,j,k,cfab,ffab,mfab,gfab);
@@ -1377,12 +1397,14 @@ MLEBNodeFVLaplacian::restriction (int amrlev, int cmglev, MultiFab& crse, MultiF
             if (do_eb_fvm) {
                 Array4<Real const> const& gfab = fgeom_mf->const_array(mfi);
                 Array4<Real const> const& cgfab = cgeom_mf->const_array(mfi);
+                Array4<int const> const& cmfab = cdmsk->const_array(mfi);
                 AMREX_HOST_DEVICE_PARALLEL_FOR_3D(bx, i, j, k,
                 {
 #if (AMREX_SPACEDIM == 2)
-                    mlebndfvlap_fvm_semi_restriction(i,j,k,cfab,ffab,mfab,gfab,cgfab,
+                    mlebndfvlap_fvm_semi_restriction(i,j,k,cfab,ffab,mfab,cmfab,gfab,cgfab,
                                                      semicoarsening_dir,use_induced_mass,
                                                      use_integral_residual,p_mode,
+                                                     skip_coarse_covered,
                                                      flo,fhi,jflo,jfhi,clo,chi,jclo,jchi,per0,per1);
 #else
                     mlebndfvlap_fvm_semi_restriction(i,j,k,cfab,ffab,mfab,gfab,semicoarsening_dir);
@@ -1422,8 +1444,10 @@ MLEBNodeFVLaplacian::interpolation (int amrlev, int fmglev, MultiFab& fine,
     }
 
     const iMultiFab& dmsk = *m_dirichlet_mask[amrlev][fmglev];
+    const iMultiFab& cdmsk_src = *m_dirichlet_mask[amrlev][fmglev+1];
     bool const do_eb_fvm = useEBFVM(amrlev, fmglev);
     int p_mode = 0;
+    int skip_coarse_covered = 0;
 #ifdef AMREX_USE_EB
     bool is_periodic = false;
     for (int idim = 0; idim < AMREX_SPACEDIM; ++idim) {
@@ -1432,9 +1456,12 @@ MLEBNodeFVLaplacian::interpolation (int amrlev, int fmglev, MultiFab& fine,
     p_mode = (m_eb_fvm_p_mode < 0)
         ? (is_periodic ? 0 : 1)
         : amrex::max(0, amrex::min(m_eb_fvm_p_mode, 2));
+    skip_coarse_covered = m_eb_fvm_transfer_skip_coarse_covered ? 1 : 0;
 #endif
     MultiFab const* cgeom_mf = nullptr;
     std::unique_ptr<MultiFab> cgeom_aligned;
+    iMultiFab const* cdmsk = &cdmsk_src;
+    std::unique_ptr<iMultiFab> cdmsk_aligned;
 #ifdef AMREX_USE_EB
     if (do_eb_fvm && (fmglev+1) < static_cast<int>(m_eb_node_geom[amrlev].size())) {
         cgeom_mf = m_eb_node_geom[amrlev][fmglev+1].get();
@@ -1450,6 +1477,18 @@ MLEBNodeFVLaplacian::interpolation (int amrlev, int fmglev, MultiFab& fine,
                                         cgeom_mf->nGrowVect(), cgeom_aligned->nGrowVect(),
                                         m_geom[amrlev][fmglev+1].periodicity());
             cgeom_mf = cgeom_aligned.get();
+        }
+        if (cdmsk->boxArray() != cmf->boxArray() ||
+            cdmsk->DistributionMap() != cmf->DistributionMap())
+        {
+            cdmsk_aligned = std::make_unique<iMultiFab>(
+                cmf->boxArray(), cmf->DistributionMap(), cdmsk->nComp(),
+                cdmsk->nGrowVect());
+            cdmsk_aligned->setVal(0);
+            cdmsk_aligned->ParallelCopy(*cdmsk, 0, 0, cdmsk->nComp(),
+                                        cdmsk->nGrowVect(), cdmsk_aligned->nGrowVect(),
+                                        m_geom[amrlev][fmglev+1].periodicity());
+            cdmsk = cdmsk_aligned.get();
         }
     }
 #endif
@@ -1478,9 +1517,11 @@ MLEBNodeFVLaplacian::interpolation (int amrlev, int fmglev, MultiFab& fine,
         if (ratio == 2) {
             if (do_eb_fvm && cgeom_mf != nullptr) {
                 Array4<Real const> const& gfab = cgeom_mf->const_array(mfi);
+                Array4<int const> const& cmfab = cdmsk->const_array(mfi);
                 AMREX_HOST_DEVICE_PARALLEL_FOR_3D(bx, i, j, k,
                 {
-                    mlebndfvlap_fvm_interpadd(i,j,k,ffab,cfab,mfab,gfab,p_mode,
+                    mlebndfvlap_fvm_interpadd(i,j,k,ffab,cfab,mfab,gfab,cmfab,p_mode,
+                                              skip_coarse_covered,
                                               flo,fhi,jflo,jfhi,clo,chi,jclo,jchi,per0,per1);
                 });
             } else {
@@ -1492,10 +1533,12 @@ MLEBNodeFVLaplacian::interpolation (int amrlev, int fmglev, MultiFab& fine,
         } else {
             if (do_eb_fvm && cgeom_mf != nullptr) {
                 Array4<Real const> const& gfab = cgeom_mf->const_array(mfi);
+                Array4<int const> const& cmfab = cdmsk->const_array(mfi);
                 AMREX_HOST_DEVICE_PARALLEL_FOR_3D(bx, i, j, k,
                 {
-                    mlebndfvlap_fvm_semi_interpadd(i,j,k,ffab,cfab,mfab,gfab,
+                    mlebndfvlap_fvm_semi_interpadd(i,j,k,ffab,cfab,mfab,gfab,cmfab,
                                                    semicoarsening_dir,p_mode,
+                                                   skip_coarse_covered,
                                                    flo,fhi,jflo,jfhi,clo,chi,jclo,jchi,per0,per1);
                 });
             } else {
@@ -1591,7 +1634,15 @@ MLEBNodeFVLaplacian::prepareForSolve ()
         m_eb_fvm_restriction_use_induced_mass = (use_induced_mass != 0);
         int p_mode = -1;
         pp.query("eb_fvm_p_mode", p_mode);
+        ParmParse pp_amrex("amrex");
+        pp_amrex.query("eb_fvm_p_mode", p_mode);
         m_eb_fvm_p_mode = p_mode;
+        int skip_coarse_covered = 1;
+        // Debug fallback only. The default EB-FVM transfer semantics exclude
+        // covered coarse nodes because they are not correction unknowns.
+        pp.query("eb_fvm_transfer_skip_coarse_covered", skip_coarse_covered);
+        pp_amrex.query("eb_fvm_transfer_skip_coarse_covered", skip_coarse_covered);
+        m_eb_fvm_transfer_skip_coarse_covered = (skip_coarse_covered != 0);
     }
 
 	    for (int amrlev = 0; amrlev < m_num_amr_levels; ++amrlev) {

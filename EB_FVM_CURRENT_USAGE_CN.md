@@ -197,6 +197,32 @@ G(amrlev,mglev) = user geometry, if provided
 
 HallRZ 当前默认使用该能力：每个 aligned MG level 重新生成 analytic Hall nodal geometry。
 
+### 4.3 EB-FVM transfer coarse-node validity
+
+EB-FVM transfer 不只用 coarse nodal volume 判断候选点是否可用。当前 full coarsening
+和 semi-coarsening 的 interpolation / restriction 都使用：
+
+```text
+valid_H = (V_H > 0) && (dmask_H >= 0)
+```
+
+含义：
+
+```text
+dmask_H = 0   active correction unknown，参与 transfer
+dmask_H = 1   physical Dirichlet correction node，保留为 homogeneous correction boundary
+dmask_H < 0   covered / inactive node，不是 correction unknown，不能作为 transfer anchor
+```
+
+因此 covered coarse nodes 会从 transfer stencil 中排除，并对剩余 valid weights 重新归一化。
+保留参数：
+
+```text
+amrex.eb_fvm_transfer_skip_coarse_covered = 1
+```
+
+这是默认语义；若显式设为 `0`，只应作为 debug fallback，不是推荐路径。
+
 ## 5. 已验证回归与推荐输入
 
 ### 5.1 通用 2D/RZ EB-FVM regression
@@ -264,6 +290,7 @@ inputs.hall_rz_robin_zhi
 inputs.hall_rz_robin_rhi
 inputs.hall_rz_robin_both
 inputs.hall_rz_pic_source_smoke
+inputs.hall_rz_nonzero_inlet_dirichlet_mg
 ```
 
 编译：
@@ -278,6 +305,16 @@ make -j4
 ```bash
 ./main2d.gnu.TEST.TPROF.MPI.ex inputs.hall_rz_spt100_mms hall_mms_case=1
 ./main2d.gnu.TEST.TPROF.MPI.ex inputs.hall_rz_pic_source_smoke hall_source_mode=1 hall_vary_source=1 hall_repeat_solve=1
+./main2d.gnu.TEST.TPROF.MPI.ex inputs.hall_rz_nonzero_inlet_dirichlet_mg
+```
+
+`inputs.hall_rz_nonzero_inlet_dirichlet_mg` 覆盖：
+
+```text
+rhs = 0
+phi_inlet = 300
+max_coarsening_level >= 1
+g_EB = 0
 ```
 
 ### 5.3 HallRZ PIC smoke minimal

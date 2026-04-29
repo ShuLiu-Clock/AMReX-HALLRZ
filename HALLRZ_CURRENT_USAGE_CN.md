@@ -141,6 +141,18 @@ lob, hib, out 在该 coarse level 仍保持 grid-aligned
 
 如果某候选 coarse level 不再 aligned，则停止继续 coarse。
 
+HallRZ EB-FVM transfer 同时使用 coarse nodal volume 和 coarse dmask 判断 transfer
+候选点：
+
+```text
+valid_H = (V_H > 0) && (dmask_H >= 0)
+```
+
+其中 `dmask_H=0` 是 active correction unknown，`dmask_H=1` 是 physical
+Dirichlet homogeneous correction boundary，`dmask_H<0` 是 covered / inactive node。
+covered coarse node 不是 correction unknown，不能作为 interpolation / restriction 的
+transfer anchor；排除后对剩余 valid weights 重新归一化。
+
 ## 6. 边界条件
 
 当前 HallRZ PIC smoke 默认：
@@ -324,6 +336,26 @@ mode 3, 1e-6: iter 4~7,  q_EB_diff=0, NaN/Inf=0
 
 场范围平滑变化，无非物理跳变。
 
+### 7.8 nonzero inlet Dirichlet MG regression
+
+输入：
+
+```text
+Tests/LinearSolvers/NodeEB_HallRZ/inputs.hall_rz_nonzero_inlet_dirichlet_mg
+```
+
+覆盖：
+
+```text
+rhs = 0
+phi_inlet = 300
+max_coarsening_level >= 1
+g_EB = 0
+```
+
+该 regression 覆盖 nonzero z-lo physical Dirichlet 与 EB-FVM coarse transfer 的组合，
+防止 covered coarse nodes 以 `e_H=0` 形式错误参与 coarse correction interpolation。
+
 ## 8. 推荐运行方式
 
 ### 8.1 Debug / regression 版本
@@ -344,6 +376,7 @@ SPT MMS：
 ```bash
 ./main2d.gnu.TEST.TPROF.MPI.ex inputs.hall_rz_spt100_mms hall_mms_case=1
 ./main2d.gnu.TEST.TPROF.MPI.ex inputs.hall_rz_spt100_mms hall_mms_case=3
+./main2d.gnu.TEST.TPROF.MPI.ex inputs.hall_rz_nonzero_inlet_dirichlet_mg
 ```
 
 PIC-like source smoke debug：

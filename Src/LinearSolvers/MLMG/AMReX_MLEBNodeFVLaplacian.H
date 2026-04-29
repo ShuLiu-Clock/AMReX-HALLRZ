@@ -216,6 +216,9 @@ namespace amrex
         //  2: periodic-aware quotient-space transfer (experimental; periodic
         //     bottom-solver quotient-space issue remains unresolved)
         mutable int m_eb_fvm_p_mode = -1;
+        // Debug fallback only. Covered coarse nodes are not correction
+        // unknowns and must not be used as EB-FVM transfer anchors.
+        mutable bool m_eb_fvm_transfer_skip_coarse_covered = true;
 #endif
 
         void update_sigma();
