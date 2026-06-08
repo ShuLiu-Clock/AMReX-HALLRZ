@@ -33,12 +33,6 @@ eb_len_mode = 1
 eb_flux_scale = 1.0
 diag_eb_flux_balance = 1
 
-eb_fvm_rz_metric_mode = 1
-eb_fvm_rz_geom_weighted = 0
-# Conservative Stage 1 RZ cut-EB coarse-stop knob.  HallRZ primarily relies on
-# user-provided analytic coarse geometry; this remains as a generic fallback.
-eb_fvm_rz_cut_coarsen_stop_tau = 0.5
-
 verbose = 1
 bottom_verbose = 0
 max_iter = 300

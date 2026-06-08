@@ -11,10 +11,6 @@ y_lo = 0.0
 y_hi = 1.0
 
 rz_mode = 1
-eb_fvm_rz_metric_mode = 1
-eb_fvm_rz_geom_weighted = 0
-# Conservative RZ cut-EB MG stop: avoid pathological coarse cut cells.
-eb_fvm_rz_cut_coarsen_stop_tau = 0.5
 
 # EB line: z = k*r + b; fluid is below the line.
 eb_line_k = 0.0

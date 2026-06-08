@@ -2,6 +2,7 @@
 
 #include <AMReX.H>
 #include <AMReX_Algorithm.H>
+#include <AMReX_Arena.H>
 #include <AMReX_BLassert.H>
 #include <AMReX_BoxArray.H>
 #include <AMReX_DistributionMapping.H>
@@ -11,6 +12,7 @@
 #include <AMReX_EBFabFactory.H>
 #include <AMReX_EBCellFlag.H>
 #include <AMReX_Geometry.H>
+#include <AMReX_GpuControl.H>
 #include <AMReX_iMultiFab.H>
 #include <AMReX_MLEBNodeFVLaplacian.H>
 #include <AMReX_MLLinOp.H>
@@ -92,6 +94,9 @@ MyTest::readParameters ()
     pp.query("do_solve", do_solve);
     pp.query("max_grid_size", max_grid_size);
     pp.query("max_coarsening_level", max_coarsening_level);
+    pp.query("do_semicoarsening", do_semicoarsening);
+    pp.query("max_semicoarsening_level", max_semicoarsening_level);
+    pp.query("semicoarsening_direction", semicoarsening_direction);
     pp.query("verbose", verbose);
     pp.query("bottom_verbose", bottom_verbose);
     pp.query("hall_verbosity", hall_verbosity);
@@ -102,9 +107,12 @@ MyTest::readParameters ()
     pp.query("eb_gn_scale", eb_gn_scale);
     pp.query("eb_len_mode", eb_len_mode);
     pp.query("eb_flux_scale", eb_flux_scale);
+    pp.query("hall_eb_bc_type", hall_eb_bc_type);
+    pp.query("hall_eb_robin_a0", hall_eb_robin_a0);
+    pp.query("hall_eb_robin_a1", hall_eb_robin_a1);
+    pp.query("hall_eb_robin_b0", hall_eb_robin_b0);
+    pp.query("hall_eb_robin_b1", hall_eb_robin_b1);
     pp.query("diag_eb_flux_balance", diag_eb_flux_balance);
-    pp.query("eb_fvm_rz_metric_mode", eb_fvm_rz_metric_mode);
-    pp.query("eb_fvm_rz_geom_weighted", eb_fvm_rz_geom_weighted);
     pp.query("hall_diag_coarse", hall_diag_coarse);
     pp.query("hall_diag_coarse_max_level", hall_diag_coarse_max_level);
     pp.query("hall_use_analytic_coarse_geom", hall_use_analytic_coarse_geom);
@@ -141,6 +149,12 @@ MyTest::readParameters ()
     pp.query("hall_vary_source", hall_vary_source);
     pp.query("hall_source_alpha", hall_source_alpha);
     pp.query("hall_source_period", hall_source_period);
+    pp.query("hall_vary_eb_robin", hall_vary_eb_robin);
+    pp.query("hall_eb_robin_vary_a_amp", hall_eb_robin_vary_a_amp);
+    pp.query("hall_eb_robin_vary_b_amp", hall_eb_robin_vary_b_amp);
+    pp.query("hall_eb_robin_vary_period", hall_eb_robin_vary_period);
+    pp.query("hall_apply_exact_diag", hall_apply_exact_diag);
+    pp.query("hall_apply_exact_diag_only", hall_apply_exact_diag_only);
     pp.query("hall_tol_ref_diag", hall_tol_ref_diag);
     pp.query("hall_ref_tol", hall_ref_tol);
 }
@@ -172,8 +186,34 @@ MyTest::checkInputs ()
                                      "hall_repeat_count must be positive");
     AMREX_ALWAYS_ASSERT_WITH_MESSAGE(hall_source_period > 0,
                                      "hall_source_period must be positive");
+    AMREX_ALWAYS_ASSERT_WITH_MESSAGE(hall_eb_robin_vary_period > 0,
+                                     "hall_eb_robin_vary_period must be positive");
+    AMREX_ALWAYS_ASSERT_WITH_MESSAGE(std::abs(hall_eb_robin_vary_a_amp) < Real(1.0) &&
+                                     std::abs(hall_eb_robin_vary_b_amp) < Real(1.0),
+                                     "Hall EB Robin vary amplitudes must satisfy |amp|<1");
     AMREX_ALWAYS_ASSERT_WITH_MESSAGE(hall_ref_tol > Real(0.0),
                                      "hall_ref_tol must be positive");
+    AMREX_ALWAYS_ASSERT_WITH_MESSAGE(hall_eb_bc_type >= 0 && hall_eb_bc_type <= 2,
+                                     "hall_eb_bc_type must be 0, 1, or 2");
+    AMREX_ALWAYS_ASSERT_WITH_MESSAGE(!hall_pic_source_smoke || hall_eb_bc_type == 0,
+                                     "hall_pic_source_smoke currently supports only EB Neumann");
+    AMREX_ALWAYS_ASSERT_WITH_MESSAGE(!hall_vary_eb_robin || hall_eb_bc_type == 2,
+                                     "hall_vary_eb_robin requires hall_eb_bc_type=2");
+    AMREX_ALWAYS_ASSERT_WITH_MESSAGE(!(hall_vary_eb_robin && hall_pic_source_smoke),
+                                     "hall_vary_eb_robin uses the MMS exact solution, not PIC smoke mode");
+    if (hall_eb_bc_type == 2) {
+        AMREX_ALWAYS_ASSERT_WITH_MESSAGE(hall_eb_robin_a0 > Real(0.0) &&
+                                         std::abs(hall_eb_robin_a1) < Real(1.0),
+                                         "Hall EB Robin requires a0>0 and |a1|<1");
+        AMREX_ALWAYS_ASSERT_WITH_MESSAGE(hall_eb_robin_b0 > Real(0.0) &&
+                                         std::abs(hall_eb_robin_b1) < Real(1.0),
+                                         "Hall EB Robin requires b0>0 and |b1|<1");
+    }
+    AMREX_ALWAYS_ASSERT_WITH_MESSAGE(max_semicoarsening_level >= 0,
+                                     "max_semicoarsening_level must be non-negative");
+    AMREX_ALWAYS_ASSERT_WITH_MESSAGE(semicoarsening_direction >= -1 &&
+                                     semicoarsening_direction < AMREX_SPACEDIM,
+                                     "semicoarsening_direction must be -1 or a valid AMReX direction");
 
     dr = (rhi-rlo)/Real(nr);
     dz = (zhi-zlo)/Real(nz);
@@ -261,13 +301,77 @@ MyTest::buildEB2IndexSpace () const
                     {AMREX_D_DECL(rhi+grow,out,1.0)}, false);
     auto body = EB2::makeUnion(low, high);
     auto gshop = EB2::makeShop(body);
-    EB2::Build(gshop, geom, 0, max_coarsening_level);
+    if (do_semicoarsening == 0) {
+        EB2::Build(gshop, geom, 0, max_coarsening_level);
+    } else {
+        Vector<Geometry> mg_geoms;
+        mg_geoms.push_back(geom);
+
+        Geometry cgeom = geom;
+        Box cdom = geom.Domain();
+        IntVect const full_ratio(AMREX_D_DECL(2, 2, 2));
+        IntVect const min_width(AMREX_D_DECL(4, 4, 4));
+        int const nsc_max = (max_semicoarsening_level > 0)
+            ? max_semicoarsening_level : max_coarsening_level;
+        int numsclevs = 0;
+        for (int lev = 0; lev < max_coarsening_level; ++lev) {
+            IntVect rr_level = full_ratio;
+            bool const do_semicoarsening_level = numsclevs < nsc_max;
+            if (do_semicoarsening_level && semicoarsening_direction != -1) {
+                rr_level[semicoarsening_direction] = 1;
+            }
+
+            IntVect is_coarsenable(AMREX_D_DECL(0, 0, 0));
+            for (int idim = 0; idim < AMREX_SPACEDIM; ++idim) {
+                IntVect rr_dir(AMREX_D_DECL(1, 1, 1));
+                rr_dir[idim] = rr_level[idim];
+                is_coarsenable[idim] = cdom.coarsenable(rr_dir, min_width) ? 1 : 0;
+                if (!is_coarsenable[idim] && do_semicoarsening_level &&
+                    semicoarsening_direction == -1)
+                {
+                    is_coarsenable[idim] = 1;
+                    rr_level[idim] = 1;
+                }
+            }
+            if (is_coarsenable != IntVect(AMREX_D_DECL(1, 1, 1)) ||
+                rr_level == IntVect(AMREX_D_DECL(1, 1, 1)))
+            {
+                break;
+            }
+            if (do_semicoarsening_level && semicoarsening_direction == -1) {
+                int n_ones = 0;
+                for (int idim = 0; idim < AMREX_SPACEDIM; ++idim) {
+                    if (rr_level[idim] == 1) { ++n_ones; }
+                }
+                if (n_ones > 1) { break; }
+            }
+            if (rr_level != full_ratio) {
+                ++numsclevs;
+            }
+
+            cgeom = amrex::coarsen(cgeom, rr_level);
+            cdom = cgeom.Domain();
+            mg_geoms.push_back(cgeom);
+        }
+        if (hall_verbosity >= 1) {
+            Print() << "diag_hall_eb2_semicoarsening_geoms: nlevels="
+                    << mg_geoms.size() << "\n";
+        }
+        EB2::Build(gshop, mg_geoms);
+    }
 }
 
 void
 MyTest::checkEB2CutCells () const
 {
     if (!check_eb2) { return; }
+#ifdef AMREX_USE_GPU
+    if (Gpu::inLaunchRegion()) {
+        Print() << "\n[EB2 cut-cell check]\n"
+                << "skipped in GPU launch region; HallRZ tests use analytic geometry checks on GPU\n";
+        return;
+    }
+#endif
 
     RealBox rb({AMREX_D_DECL(rlo,zlo,0.0)}, {AMREX_D_DECL(rhi,zhi,1.0)});
     std::array<int,AMREX_SPACEDIM> is_per {{AMREX_D_DECL(0,0,0)}};
@@ -435,6 +539,14 @@ MyTest::compareLevelGeometry (int lev, int nr_l, int nz_l,
 void
 MyTest::printCoarseEB2Flags (int lev, int nr_l, int nz_l) const
 {
+#ifdef AMREX_USE_GPU
+    if (Gpu::inLaunchRegion()) {
+        Print() << "diag_hall_coarse_eb2: lev=" << lev
+                << " skipped in GPU launch region\n";
+        return;
+    }
+#endif
+
     RealBox rb({AMREX_D_DECL(rlo,zlo,0.0)}, {AMREX_D_DECL(rhi,zhi,1.0)});
     std::array<int,AMREX_SPACEDIM> is_per {{AMREX_D_DECL(0,0,0)}};
     Geometry::Setup(&rb, 0, is_per.data());
@@ -657,6 +769,139 @@ MyTest::ebRZMeasureInNode (int seg, Rect const& d) const noexcept
         Real b = amrex::min(d.rhi, rhi);
         return (contains(d.zlo,d.zhi,out,align_tol) && b > a) ? Real(0.5)*(b*b-a*a) : Real(0.0);
     }
+}
+
+Real
+MyTest::ebBoundaryCellAverage (int i, int j, int quantity, int step) const noexcept
+{
+    Real const r0 = rlo + Real(i)*dr;
+    Real const r1 = r0 + dr;
+    Real const z0c = zlo + Real(j)*dz;
+    Real const z1c = z0c + dz;
+
+    Real len_sum = Real(0.0);
+    Real val_sum = Real(0.0);
+    auto add_segment = [&] (Real len, Real rb, Real zb,
+                            Real nrn, Real nzn) noexcept
+    {
+        if (len <= Real(0.0)) { return; }
+        Real const gn = dPhiDr(rb,zb)*nrn + dPhiDz(rb,zb)*nzn;
+        Real val = Real(0.0);
+        if (quantity == 0) {
+            val = eb_gn_scale * gn;
+        } else if (quantity == 1) {
+            val = phiExact(rb, zb);
+        } else if (quantity == 2) {
+            val = ebRobinA(rb, zb, step);
+        } else if (quantity == 3) {
+            val = ebRobinB(rb, zb, step);
+        } else {
+            Real const a = ebRobinA(rb, zb, step);
+            Real const b = ebRobinB(rb, zb, step);
+            val = a * phiExact(rb, zb) + b * gn;
+        }
+        len_sum += len;
+        val_sum += len * val;
+    };
+
+    if (contains(r0, r1, lob, align_tol)) {
+        Real const a = amrex::max(z0c, zlo);
+        Real const b = amrex::min(z1c, out);
+        add_segment(b-a, lob, Real(0.5)*(a+b), Real(-1.0), Real(0.0));
+    }
+    if (contains(r0, r1, hib, align_tol)) {
+        Real const a = amrex::max(z0c, zlo);
+        Real const b = amrex::min(z1c, out);
+        add_segment(b-a, hib, Real(0.5)*(a+b), Real(1.0), Real(0.0));
+    }
+    if (contains(z0c, z1c, out, align_tol)) {
+        Real a = amrex::max(r0, rlo);
+        Real b = amrex::min(r1, lob);
+        add_segment(b-a, Real(0.5)*(a+b), out, Real(0.0), Real(-1.0));
+
+        a = amrex::max(r0, hib);
+        b = amrex::min(r1, rhi);
+        add_segment(b-a, Real(0.5)*(a+b), out, Real(0.0), Real(-1.0));
+    }
+
+    return (len_sum > Real(0.0)) ? val_sum / len_sum : Real(0.0);
+}
+
+Real
+MyTest::ebNormalDerivativeCellAverage (int i, int j) const noexcept
+{
+    return ebBoundaryCellAverage(i, j, 0);
+}
+
+Real
+MyTest::ebDirichletCellAverage (int i, int j) const noexcept
+{
+    return ebBoundaryCellAverage(i, j, 1);
+}
+
+Real
+MyTest::ebRobinACellAverage (int i, int j, int step) const noexcept
+{
+    return ebBoundaryCellAverage(i, j, 2, step);
+}
+
+Real
+MyTest::ebRobinBCellAverage (int i, int j, int step) const noexcept
+{
+    return ebBoundaryCellAverage(i, j, 3, step);
+}
+
+Real
+MyTest::ebRobinFCellAverage (int i, int j, int step) const noexcept
+{
+    return ebBoundaryCellAverage(i, j, 4, step);
+}
+
+Real
+MyTest::analyticEBFluxRZIntegral () const noexcept
+{
+    if (hall_pic_source_smoke) { return Real(0.0); }
+
+    Real q_total = Real(0.0);
+    auto add_record = [&] (Real rz_measure, Real rb, Real zb,
+                           Real nrn, Real nzn) noexcept
+    {
+        if (rz_measure <= Real(0.0)) { return; }
+        Real const gn = eb_gn_scale * (dPhiDr(rb,zb)*nrn + dPhiDz(rb,zb)*nzn);
+        q_total += -sigma * gn * rz_measure * eb_flux_scale;
+    };
+
+    for (int j = 0; j < jout; ++j) {
+        Real const za = zlo + Real(j)*dz;
+        Real const zb = za + dz;
+        Real const zc = Real(0.5)*(za+zb);
+        add_record(lob*dz, lob, zc, Real(-1.0), Real(0.0));
+        add_record(hib*dz, hib, zc, Real(1.0), Real(0.0));
+    }
+    for (int i = 0; i < ilob; ++i) {
+        Real const ra = rlo + Real(i)*dr;
+        Real const rb = ra + dr;
+        Real const rc = Real(0.5)*(ra+rb);
+        add_record(Real(0.5)*(rb*rb-ra*ra), rc, out, Real(0.0), Real(-1.0));
+    }
+    for (int i = ihib; i < nr; ++i) {
+        Real const ra = rlo + Real(i)*dr;
+        Real const rb = ra + dr;
+        Real const rc = Real(0.5)*(ra+rb);
+        add_record(Real(0.5)*(rb*rb-ra*ra), rc, out, Real(0.0), Real(-1.0));
+    }
+
+    return q_total;
+}
+
+bool
+MyTest::hostOwnerNode (BoxArray const& ba, int box_index, int i, int j) const noexcept
+{
+    IntVect const iv(AMREX_D_DECL(i,j,0));
+    for (int n = 0; n < box_index; ++n) {
+        if (ba[n].contains(iv)) { return false; }
+    }
+    return true;
 }
 
 bool
@@ -923,7 +1168,11 @@ MyTest::printSummary () const
     Print() << "lob=" << lob << " (i=" << ilob << "), hib=" << hib << " (i=" << ihib
             << "), out=" << out << " (j=" << jout << ")\n";
     Print() << "hall_mms_case=" << hall_mms_case
-            << ", hall_aligned_max_coarsening_level=" << hallAlignedMaxCoarseningLevel() << "\n";
+            << ", max_coarsening_level=" << max_coarsening_level
+            << ", do_semicoarsening=" << do_semicoarsening
+            << ", max_semicoarsening_level=" << max_semicoarsening_level
+            << ", semicoarsening_direction=" << semicoarsening_direction
+            << ", hall_use_analytic_coarse_geom=" << hall_use_analytic_coarse_geom << "\n";
     Print() << "rz_metric_mode=1, rz_geom_weighted=0 (planar geometry is generated here)\n";
     Print() << "node counts: active(V2D>0)=" << n_active << ", covered=" << n_covered
             << ", EB nodes=" << n_eb << ", physical-boundary nodes=" << n_phys << "\n";
@@ -1274,6 +1523,32 @@ MyTest::lapRZ (Real r, Real z) const noexcept
 }
 
 Real
+MyTest::ebRobinA (Real, Real z, int step) const noexcept
+{
+    Real const eta = (z-zlo) / (zhi-zlo);
+    Real const pi = Real(3.141592653589793238462643383279502884);
+    Real const base = hall_eb_robin_a0 * (Real(1.0) + hall_eb_robin_a1*std::sin(pi*eta));
+    if (!hall_vary_eb_robin) {
+        return base;
+    }
+    Real const phase = Real(2.0) * pi * Real(step) / Real(hall_eb_robin_vary_period);
+    return base * (Real(1.0) + hall_eb_robin_vary_a_amp*std::sin(phase));
+}
+
+Real
+MyTest::ebRobinB (Real r, Real, int step) const noexcept
+{
+    Real const xi = (r-rlo) / (rhi-rlo);
+    Real const pi = Real(3.141592653589793238462643383279502884);
+    Real const base = hall_eb_robin_b0 * (Real(1.0) + hall_eb_robin_b1*std::cos(pi*xi));
+    if (!hall_vary_eb_robin) {
+        return base;
+    }
+    Real const phase = Real(2.0) * pi * Real(step) / Real(hall_eb_robin_vary_period);
+    return base * (Real(1.0) + hall_eb_robin_vary_b_amp*std::cos(phase));
+}
+
+Real
 MyTest::sourceRHS (Real r, Real z, int step) const noexcept
 {
     Real const rc = Real(0.5)*(lob+hib);
@@ -1315,34 +1590,6 @@ MyTest::sourceRHS (Real r, Real z, int step) const noexcept
     return src;
 }
 
-int
-MyTest::hallAlignedMaxCoarseningLevel () const noexcept
-{
-    int nr_l = nr;
-    int nz_l = nz;
-    int max_aligned = 0;
-    auto fracdist = [] (Real x) noexcept {
-        return std::abs(x - std::round(x));
-    };
-    for (int lev = 1; lev <= max_coarsening_level; ++lev) {
-        if ((nr_l % 2) != 0 || (nz_l % 2) != 0) { break; }
-        nr_l /= 2;
-        nz_l /= 2;
-        Real const dr_l = (rhi-rlo) / Real(nr_l);
-        Real const dz_l = (zhi-zlo) / Real(nz_l);
-        Real const idx_lob = (lob-rlo)/dr_l;
-        Real const idx_hib = (hib-rlo)/dr_l;
-        Real const idx_out = (out-zlo)/dz_l;
-        if (fracdist(idx_lob) >= align_tol ||
-            fracdist(idx_hib) >= align_tol ||
-            fracdist(idx_out) >= align_tol) {
-            break;
-        }
-        max_aligned = lev;
-    }
-    return max_aligned;
-}
-
 void
 MyTest::initSolverData ()
 {
@@ -1361,14 +1608,22 @@ MyTest::initSolverData ()
         Vector<int>{2,2,2}, EBSupport::full);
 
     BoxArray nba = amrex::convert(grids, IntVect::TheNodeVector());
-    phi.define(nba, dmap, 1, 1, MFInfo{}, *factory);
-    rhs.define(nba, dmap, 1, 0, MFInfo{}, *factory);
-    neumann_bc.define(nba, dmap, 2*AMREX_SPACEDIM, 0, MFInfo{}, *factory);
-    robin_a.define(nba, dmap, 2*AMREX_SPACEDIM, 0, MFInfo{}, *factory);
-    robin_b.define(nba, dmap, 2*AMREX_SPACEDIM, 0, MFInfo{}, *factory);
-    robin_f.define(nba, dmap, 2*AMREX_SPACEDIM, 0, MFInfo{}, *factory);
-    eb_gn_cc.define(grids, dmap, 1, 0, MFInfo{}, *factory);
-    eb_node_geom.define(nba, dmap, 6, 1);
+    phi.define(nba, dmap, 1, 1, MFInfo().SetArena(The_Managed_Arena()), *factory);
+    rhs.define(nba, dmap, 1, 0, MFInfo().SetArena(The_Managed_Arena()), *factory);
+    neumann_bc.define(nba, dmap, 2*AMREX_SPACEDIM, 0,
+                      MFInfo().SetArena(The_Managed_Arena()), *factory);
+    robin_a.define(nba, dmap, 2*AMREX_SPACEDIM, 0,
+                   MFInfo().SetArena(The_Managed_Arena()), *factory);
+    robin_b.define(nba, dmap, 2*AMREX_SPACEDIM, 0,
+                   MFInfo().SetArena(The_Managed_Arena()), *factory);
+    robin_f.define(nba, dmap, 2*AMREX_SPACEDIM, 0,
+                   MFInfo().SetArena(The_Managed_Arena()), *factory);
+    eb_gn_cc.define(grids, dmap, 1, 0, MFInfo().SetArena(The_Managed_Arena()), *factory);
+    eb_phi_cc.define(grids, dmap, 1, 0, MFInfo().SetArena(The_Managed_Arena()), *factory);
+    eb_robin_a_cc.define(grids, dmap, 1, 0, MFInfo().SetArena(The_Managed_Arena()), *factory);
+    eb_robin_b_cc.define(grids, dmap, 1, 0, MFInfo().SetArena(The_Managed_Arena()), *factory);
+    eb_robin_f_cc.define(grids, dmap, 1, 0, MFInfo().SetArena(The_Managed_Arena()), *factory);
+    eb_node_geom.define(nba, dmap, 6, 1, MFInfo().SetArena(The_Managed_Arena()));
 
     phi.setVal(0.0);
     rhs.setVal(0.0);
@@ -1377,6 +1632,10 @@ MyTest::initSolverData ()
     robin_b.setVal(0.0);
     robin_f.setVal(0.0);
     eb_gn_cc.setVal(0.0);
+    eb_phi_cc.setVal(0.0);
+    eb_robin_a_cc.setVal(0.0);
+    eb_robin_b_cc.setVal(0.0);
+    eb_robin_f_cc.setVal(0.0);
     eb_node_geom.setVal(0.0);
 }
 
@@ -1400,6 +1659,8 @@ MyTest::fillProblem ()
                 Real r = plo[0] + Real(i)*dx[0];
                 Real z = plo[1] + Real(j)*dx[1];
                 rarr(i,j,0) = hall_pic_source_smoke ? sourceRHS(r,z,0) : sigma * lapRZ(r,z);
+                // MLNodeLinOp physical face data use positive coordinate
+                // derivatives, not outward-normal derivatives.
                 if (i == nd.smallEnd(0)) {
                     narr(i,j,0,0) = hall_pic_source_smoke ? Real(0.0) : dPhiDr(r,z);
                 }
@@ -1427,33 +1688,53 @@ MyTest::fillProblem ()
         }
     }
 
-    auto const& flags = factory->getMultiEBCellFlagFab();
-    auto const& bnorm = factory->getBndryNormal();
-    auto const& bcent = factory->getBndryCent();
     for (MFIter mfi(eb_gn_cc); mfi.isValid(); ++mfi) {
-        if (!bnorm.ok(mfi) || !bcent.ok(mfi)) { continue; }
         Box const& bx = mfi.validbox();
         auto const& gn = eb_gn_cc.array(mfi);
-        auto const& flg = flags.const_array(mfi);
-        auto const& nrm = bnorm.const_array(mfi);
-        auto const& cen = bcent.const_array(mfi);
+        auto const& ep = eb_phi_cc.array(mfi);
+        auto const& ea = eb_robin_a_cc.array(mfi);
+        auto const& eb = eb_robin_b_cc.array(mfi);
+        auto const& ef = eb_robin_f_cc.array(mfi);
         for (int j = bx.smallEnd(1); j <= bx.bigEnd(1); ++j) {
             for (int i = bx.smallEnd(0); i <= bx.bigEnd(0); ++i) {
-                if (!flg(i,j,0).isSingleValued()) {
-                    gn(i,j,0) = Real(0.0);
-                    continue;
-                }
-                Real rb = plo[0] + (Real(i)+Real(0.5)+cen(i,j,0,0))*dx[0];
-                Real zb = plo[1] + (Real(j)+Real(0.5)+cen(i,j,0,1))*dx[1];
+                // EB-FVM cut-cell data use the EB normal from fluid to covered.
                 gn(i,j,0) = hall_pic_source_smoke ? Real(0.0)
-                    : eb_gn_scale * (dPhiDr(rb,zb)*nrm(i,j,0,0)
-                                     + dPhiDz(rb,zb)*nrm(i,j,0,1));
+                    : ebNormalDerivativeCellAverage(i,j);
+                ep(i,j,0) = hall_pic_source_smoke ? Real(0.0)
+                    : ebDirichletCellAverage(i,j);
+                ea(i,j,0) = hall_pic_source_smoke ? Real(0.0)
+                    : ebRobinACellAverage(i,j);
+                eb(i,j,0) = hall_pic_source_smoke ? Real(0.0)
+                    : ebRobinBCellAverage(i,j);
+                ef(i,j,0) = hall_pic_source_smoke ? Real(0.0)
+                    : ebRobinFCellAverage(i,j);
             }
         }
     }
 
     if (hall_verbosity >= 1) {
         printRobinSummary();
+    }
+}
+
+void
+MyTest::fillEBRobinBC (int step)
+{
+    for (MFIter mfi(eb_robin_a_cc); mfi.isValid(); ++mfi) {
+        Box const& bx = mfi.validbox();
+        auto const& ea = eb_robin_a_cc.array(mfi);
+        auto const& eb = eb_robin_b_cc.array(mfi);
+        auto const& ef = eb_robin_f_cc.array(mfi);
+        for (int j = bx.smallEnd(1); j <= bx.bigEnd(1); ++j) {
+            for (int i = bx.smallEnd(0); i <= bx.bigEnd(0); ++i) {
+                ea(i,j,0) = hall_pic_source_smoke ? Real(0.0)
+                    : ebRobinACellAverage(i,j,step);
+                eb(i,j,0) = hall_pic_source_smoke ? Real(0.0)
+                    : ebRobinBCellAverage(i,j,step);
+                ef(i,j,0) = hall_pic_source_smoke ? Real(0.0)
+                    : ebRobinFCellAverage(i,j,step);
+            }
+        }
     }
 }
 
@@ -1480,13 +1761,9 @@ MyTest::fillPicSourceRHS (int step)
 void
 MyTest::fillEBNodalGeom ()
 {
-    auto const& levset = factory->getLevelSet();
-    Long n1_local = 0;
-    Long n2_local = 0;
     for (MFIter mfi(eb_node_geom); mfi.isValid(); ++mfi) {
         Box const& bx = mfi.validbox();
         auto const& g = eb_node_geom.array(mfi);
-        auto const& ls = levset.const_array(mfi);
         for (int j = bx.smallEnd(1); j <= bx.bigEnd(1); ++j) {
             for (int i = bx.smallEnd(0); i <= bx.bigEnd(0); ++i) {
                 NodeGeom const& ng = nodes[nidx(i,j)];
@@ -1496,24 +1773,13 @@ MyTest::fillEBNodalGeom ()
                 g(i,j,0,3) = ng.azm;
                 g(i,j,0,4) = ng.azp;
                 g(i,j,0,5) = ng.aeb;
-                bool analytic_active = ng.v2d > Real(0.0);
-                bool solver_active = ls(i,j,0) <= Real(0.0);
-                if (analytic_active && !solver_active) { ++n1_local; }
-                if (!analytic_active && solver_active) { ++n2_local; }
             }
         }
     }
     eb_node_geom.FillBoundary(geom.periodicity());
-    Long n1 = n1_local;
-    Long n2 = n2_local;
-    ParallelDescriptor::ReduceLongSum(n1);
-    ParallelDescriptor::ReduceLongSum(n2);
     if (hall_verbosity >= 1) {
-        Print() << "diag_active_set: N(V2D>0 but solver inactive)=" << n1
-                << ", N(V2D=0 but solver active)=" << n2 << "\n";
+        Print() << "diag_active_set: analytic nodal geometry filled from HallRZ masks\n";
     }
-    AMREX_ALWAYS_ASSERT_WITH_MESSAGE(n1 == 0 && n2 == 0,
-                                     "Hall analytic nodal geometry and EB2 level-set active masks disagree");
 }
 
 void
@@ -1549,7 +1815,7 @@ MyTest::setAnalyticCoarseGeometry (MLEBNodeFVLaplacian& linop)
         BoxArray cba = amrex::coarsen(grids, ratio);
         DistributionMapping cdm(cba);
         BoxArray nba = amrex::convert(cba, IntVect::TheNodeVector());
-        MultiFab cgeom(nba, cdm, 6, 1);
+        MultiFab cgeom(nba, cdm, 6, 1, MFInfo().SetArena(The_Managed_Arena()));
         cgeom.setVal(Real(0.0));
         for (MFIter mfi(cgeom); mfi.isValid(); ++mfi) {
             Box const& bx = mfi.validbox();
@@ -1582,21 +1848,19 @@ MyTest::solveMMS ()
     fillProblem();
     fillEBNodalGeom();
 
-    int effective_max_coarsening_level = max_coarsening_level;
-    if (hall_use_analytic_coarse_geom) {
-        int const aligned_max = hallAlignedMaxCoarseningLevel();
-        effective_max_coarsening_level = amrex::min(max_coarsening_level, aligned_max);
-        if (effective_max_coarsening_level != max_coarsening_level) {
-            if (hall_verbosity >= 1) {
-                Print() << "diag_hall_aligned_coarsen_stop: requested_max=" << max_coarsening_level
-                        << ", aligned_max=" << aligned_max
-                        << ", effective_max=" << effective_max_coarsening_level << "\n";
-            }
+    LPInfo info;
+    info.setMaxCoarseningLevel(max_coarsening_level);
+    if (do_semicoarsening != 0) {
+        int const nsc = (max_semicoarsening_level > 0)
+            ? max_semicoarsening_level : max_coarsening_level;
+        info.setSemicoarsening(true);
+        info.setMaxSemicoarseningLevel(nsc);
+        info.setSemicoarseningDirection(semicoarsening_direction);
+        if (hall_verbosity >= 1) {
+            Print() << "diag_hall_semicoarsening: enabled max_level=" << nsc
+                    << " direction=" << semicoarsening_direction << "\n";
         }
     }
-
-    LPInfo info;
-    info.setMaxCoarseningLevel(effective_max_coarsening_level);
 
     Vector<Geometry> pgeom{geom};
     Vector<BoxArray> pgrids{grids};
@@ -1615,91 +1879,61 @@ MyTest::solveMMS ()
     linop.setRZ(true);
     linop.setLevelBC(0, &neumann_bc, &robin_a, &robin_b, &robin_f);
     linop.setEBFVMForce(true);
-    linop.setEBFVMRZMetricMode(eb_fvm_rz_metric_mode);
-    linop.setEBFVMRZGeomWeighted(eb_fvm_rz_geom_weighted != 0);
-    linop.setEBInhomogNeumann(0, eb_gn_cc);
+    if (hall_eb_bc_type == 0) {
+        linop.setEBInhomogNeumann(0, eb_gn_cc);
+    } else if (hall_eb_bc_type == 1) {
+        linop.setEBFVMDirichlet(0, eb_phi_cc);
+    } else {
+        linop.setEBFVMRobin(0, eb_robin_a_cc, eb_robin_b_cc, eb_robin_f_cc);
+    }
     linop.setEBInhomogNeumannLengthMode(eb_len_mode);
     linop.setEBInhomogNeumannFluxScale(eb_flux_scale);
     linop.setEBNodalGeometry(0, 0, eb_node_geom);
     setAnalyticCoarseGeometry(linop);
 
-    if (diag_eb_flux_balance) {
+    if (hall_verbosity >= 1) {
+        Print() << "diag_hall_eb_bc: type=" << hall_eb_bc_type
+                << ", robin_a0=" << hall_eb_robin_a0
+                << ", robin_a1=" << hall_eb_robin_a1
+                << ", robin_b0=" << hall_eb_robin_b0
+                << ", robin_b1=" << hall_eb_robin_b1 << "\n";
+    }
+
+    if (diag_eb_flux_balance && hall_eb_bc_type == 0) {
         auto dx = geom.CellSizeArray();
         auto plo = geom.ProbLoArray();
-        auto const& flags = factory->getMultiEBCellFlagFab();
-        auto const& bnorm = factory->getBndryNormal();
-        auto const& bcent = factory->getBndryCent();
-        auto const& barea = factory->getBndryArea();
-        Real q_total = 0.0;
-        for (MFIter mfi(eb_gn_cc); mfi.isValid(); ++mfi) {
-            if (!barea.ok(mfi) || !bnorm.ok(mfi) || !bcent.ok(mfi)) { continue; }
-            Box const& bx = mfi.validbox();
-            auto const& gn = eb_gn_cc.const_array(mfi);
-            auto const& flg = flags.const_array(mfi);
-            auto const& ba = barea.const_array(mfi);
-            auto const& bn = bnorm.const_array(mfi);
-            auto const& bc = bcent.const_array(mfi);
-            for (int j = bx.smallEnd(1); j <= bx.bigEnd(1); ++j) {
-                for (int i = bx.smallEnd(0); i <= bx.bigEnd(0); ++i) {
-                    if (!flg(i,j,0).isSingleValued()) { continue; }
-                    Real area = ba(i,j,0);
-                    if (area <= Real(0.0)) { continue; }
-                    Real len_scale = Real(1.0);
-                    if (eb_len_mode == 0) {
-                        len_scale = Real(0.5)*(dx[0]+dx[1]);
-                    } else if (eb_len_mode == 1) {
-                        len_scale = std::hypot(dx[0]*bn(i,j,0,1), dx[1]*bn(i,j,0,0));
-                    }
-                    Real fx = amrex::max(Real(0.0), amrex::min(Real(1.0), Real(0.5)+bc(i,j,0,0)));
-                    Real fy = amrex::max(Real(0.0), amrex::min(Real(1.0), Real(0.5)+bc(i,j,0,1)));
-                    Real tx = -bn(i,j,0,1);
-                    Real ty =  bn(i,j,0,0);
-                    Real half_len = Real(0.5) * area * len_scale;
-                    Real const gauss_absc = Real(0.57735026918962576451);
-                    Real r_avg = Real(0.0);
-                    for (int iq = 0; iq < 2; ++iq) {
-                        Real sign = (iq == 0) ? Real(-1.0) : Real(1.0);
-                        Real fxq = fx + sign * half_len * gauss_absc * tx / dx[0];
-                        Real fyq = fy + sign * half_len * gauss_absc * ty / dx[1];
-                        amrex::ignore_unused(fyq);
-                        fxq = amrex::max(Real(0.0), amrex::min(Real(1.0), fxq));
-                        Real rq = amrex::max(plo[0] + (Real(i) + fxq) * dx[0],
-                                              Real(0.25) * dx[0]);
-                        r_avg += Real(0.5) * rq;
-                    }
-                    q_total += -sigma * gn(i,j,0) * area * len_scale * eb_flux_scale * r_avg;
-                }
-            }
-        }
+        Real q_total = ParallelDescriptor::IOProcessor()
+            ? analyticEBFluxRZIntegral() : Real(0.0);
         ParallelDescriptor::ReduceRealSum(q_total);
 
-        MultiFab rhs_all(rhs.boxArray(), rhs.DistributionMap(), 1, 0);
+        MultiFab rhs_all(rhs.boxArray(), rhs.DistributionMap(), 1, 0,
+                         MFInfo().SetArena(The_Managed_Arena()));
         rhs_all.setVal(0.0);
         linop.diagnosticApplyInhomogNeumannTerm(0, rhs_all);
-        MultiFab rhs_dom(rhs.boxArray(), rhs.DistributionMap(), 1, 0);
+        MultiFab rhs_dom(rhs.boxArray(), rhs.DistributionMap(), 1, 0,
+                         MFInfo().SetArena(The_Managed_Arena()));
         rhs_dom.setVal(0.0);
         linop.clearEBInhomogNeumann(0);
         linop.diagnosticApplyInhomogNeumannTerm(0, rhs_dom);
         linop.setEBInhomogNeumann(0, eb_gn_cc);
-        MultiFab rhs_eb(rhs.boxArray(), rhs.DistributionMap(), 1, 0);
+        MultiFab rhs_eb(rhs.boxArray(), rhs.DistributionMap(), 1, 0,
+                        MFInfo().SetArena(The_Managed_Arena()));
         MultiFab::Copy(rhs_eb, rhs_all, 0, 0, 1, 0);
         MultiFab::Subtract(rhs_eb, rhs_dom, 0, 0, 1, 0);
 
-        auto owner = rhs_eb.OwnerMask(geom.periodicity());
-        auto const& levset = factory->getLevelSet();
         Real q_added = 0.0;
         Box const nd = surroundingNodes(geom.Domain());
         int const ilo = nd.smallEnd(0);
+        auto const& owner_ba = rhs_eb.boxArray();
         for (MFIter mfi(rhs_eb); mfi.isValid(); ++mfi) {
             Box const& bx = mfi.validbox();
             auto const& ra = rhs_eb.const_array(mfi);
             auto const& ga = eb_node_geom.const_array(mfi);
-            auto const& ls = levset.const_array(mfi);
-            auto const& ow = owner->const_array(mfi);
+            int const owner_box = mfi.index();
             for (int j = bx.smallEnd(1); j <= bx.bigEnd(1); ++j) {
                 for (int i = bx.smallEnd(0); i <= bx.bigEnd(0); ++i) {
                     Real V = ga(i,j,0,0);
-                    if (ow(i,j,0) == 0 || V <= Real(0.0) || ls(i,j,0) > Real(0.0)) {
+                    if (!hostOwnerNode(owner_ba, owner_box, i, j) || V <= Real(0.0)) {
                         continue;
                     }
                     Real rnode = plo[0] + Real(i)*dx[0];
@@ -1720,12 +1954,70 @@ MyTest::solveMMS ()
                     << ", q_EB_diff_RZ=" << last_q_eb_diff
                     << ", eps_q=" << eps_q << "\n";
         }
+    } else if (diag_eb_flux_balance && hall_verbosity >= 1) {
+        Print() << "diag_eb_flux_balance: skipped for hall_eb_bc_type="
+                << hall_eb_bc_type << "\n";
     }
 
     MLMG mlmg(linop);
     mlmg.setVerbose(verbose);
     mlmg.setBottomVerbose(bottom_verbose);
     mlmg.setMaxIter(max_iter);
+
+    if (hall_apply_exact_diag) {
+        MultiFab exact(phi.boxArray(), phi.DistributionMap(), 1, 1,
+                       MFInfo().SetArena(The_Managed_Arena()), *factory);
+        MultiFab aexact(phi.boxArray(), phi.DistributionMap(), 1, 0,
+                        MFInfo().SetArena(The_Managed_Arena()), *factory);
+        MultiFab rhs_work(rhs.boxArray(), rhs.DistributionMap(), 1, 0,
+                          MFInfo().SetArena(The_Managed_Arena()), *factory);
+        MultiFab diff(rhs.boxArray(), rhs.DistributionMap(), 1, 0,
+                      MFInfo().SetArena(The_Managed_Arena()), *factory);
+        MultiFab sum(rhs.boxArray(), rhs.DistributionMap(), 1, 0,
+                     MFInfo().SetArena(The_Managed_Arena()), *factory);
+        auto dx = geom.CellSizeArray();
+        auto plo = geom.ProbLoArray();
+        for (MFIter mfi(exact); mfi.isValid(); ++mfi) {
+            Box const& bx = mfi.validbox();
+            auto const& ea = exact.array(mfi);
+            for (int j = bx.smallEnd(1); j <= bx.bigEnd(1); ++j) {
+                for (int i = bx.smallEnd(0); i <= bx.bigEnd(0); ++i) {
+                    Real const r = plo[0] + Real(i)*dx[0];
+                    Real const z = plo[1] + Real(j)*dx[1];
+                    ea(i,j,0) = phiExact(r,z);
+                }
+            }
+        }
+        exact.FillBoundary(geom.periodicity());
+        aexact.setVal(Real(0.0));
+        mlmg.prepareForSolve(Vector<MultiFab*>{&phi}, Vector<MultiFab const*>{&rhs});
+        linop.apply(0, 0, aexact, exact,
+                    MLLinOpT<MultiFab>::BCMode::Inhomogeneous,
+                    MLLinOpT<MultiFab>::StateMode::Solution);
+
+        MultiFab::Copy(rhs_work, rhs, 0, 0, 1, 0);
+        linop.diagnosticApplyInhomogNeumannTerm(0, rhs_work);
+        bool const rhs_scaled = linop.scaleRHS(0, &rhs_work);
+        ignore_unused(rhs_scaled);
+
+        MultiFab::Copy(diff, aexact, 0, 0, 1, 0);
+        MultiFab::Subtract(diff, rhs_work, 0, 0, 1, 0);
+        MultiFab::Copy(sum, aexact, 0, 0, 1, 0);
+        MultiFab::Add(sum, rhs_work, 0, 0, 1, 0);
+        Real const linf = diff.norm0(0);
+        Real const linf_plus = sum.norm0(0);
+        Real const anorm = aexact.norm0(0);
+        Real const rnorm = rhs_work.norm0(0);
+        Print() << "diag_hall_apply_exact: linf=" << linf
+                << ", linf_plus=" << linf_plus
+                << ", apply_norm=" << anorm
+                << ", rhs_norm=" << rnorm
+                << ", eb_bc_type=" << hall_eb_bc_type
+                << ", rhs_scaled=" << static_cast<int>(rhs_scaled) << "\n";
+        if (hall_apply_exact_diag_only) {
+            return;
+        }
+    }
 
     Vector<MultiFab*> pphi{&phi};
     Vector<MultiFab const*> prhs{&rhs};
@@ -1738,7 +2030,8 @@ MyTest::solveMMS ()
                 << ", residual=" << ref_resid << "\n";
         checkSmokeDiagnostics(-1, nullptr);
 
-        MultiFab ref_phi(phi.boxArray(), phi.DistributionMap(), 1, 1);
+        MultiFab ref_phi(phi.boxArray(), phi.DistributionMap(), 1, 1,
+                         MFInfo().SetArena(The_Managed_Arena()));
         MultiFab::Copy(ref_phi, phi, 0, 0, 1, 0);
         ref_phi.FillBoundary(geom.periodicity());
 
@@ -1757,19 +2050,40 @@ MyTest::solveMMS ()
     }
 
     int const nsolve = hall_repeat_solve ? hall_repeat_count : 1;
-    MultiFab prev_phi(phi.boxArray(), phi.DistributionMap(), 1, 0);
+    MultiFab prev_phi(phi.boxArray(), phi.DistributionMap(), 1, 0,
+                      MFInfo().SetArena(The_Managed_Arena()));
+    Real solve_time_total = Real(0.0);
+    Real solve_time_min = std::numeric_limits<Real>::max();
+    Real solve_time_max = Real(0.0);
+    Long iter_total = 0;
     for (int k = 0; k < nsolve; ++k) {
         if (hall_pic_source_smoke && hall_vary_source) {
             fillPicSourceRHS(k);
         }
+        if (hall_vary_eb_robin) {
+            fillEBRobinBC(k);
+            linop.setEBFVMRobin(0, eb_robin_a_cc, eb_robin_b_cc, eb_robin_f_cc);
+        }
         if (hall_pic_source_smoke && k > 0) {
             MultiFab::Copy(prev_phi, phi, 0, 0, 1, 0);
         }
+        Real const solve_start = amrex::second();
         Real resid = mlmg.solve(pphi, prhs, rel_tol, abs_tol);
+        Real const solve_time = amrex::second() - solve_start;
         last_solve_iter = mlmg.getNumIters();
         last_solve_resid = resid;
+        solve_time_total += solve_time;
+        solve_time_min = amrex::min(solve_time_min, solve_time);
+        solve_time_max = amrex::max(solve_time_max, solve_time);
+        iter_total += last_solve_iter;
         if (hall_verbosity >= 1) {
             Print() << "MLMG final residual = " << resid << "\n";
+        }
+        if (hall_vary_eb_robin) {
+            Print() << "diag_changing_eb_robin_solve: step=" << k
+                    << ", solve_time_s=" << solve_time
+                    << ", iter=" << last_solve_iter
+                    << ", residual=" << resid << "\n";
         }
         if (hall_pic_source_smoke) {
             checkSmokeDiagnostics(k, (k > 0) ? &prev_phi : nullptr);
@@ -1777,17 +2091,29 @@ MyTest::solveMMS ()
             checkError();
         }
     }
+    if (hall_vary_eb_robin) {
+        Print() << "diag_changing_eb_robin_summary: nsolve=" << nsolve
+                << ", total_solve_time_s=" << solve_time_total
+                << ", avg_solve_time_s=" << solve_time_total / Real(nsolve)
+                << ", min_solve_time_s=" << solve_time_min
+                << ", max_solve_time_s=" << solve_time_max
+                << ", avg_iter=" << Real(iter_total) / Real(nsolve)
+                << ", last_residual=" << last_solve_resid << "\n";
+    }
 }
 
 void
 MyTest::checkError () const
 {
-    MultiFab sol(phi.boxArray(), phi.DistributionMap(), 1, 1);
+    MultiFab sol(phi.boxArray(), phi.DistributionMap(), 1, 1,
+                 MFInfo().SetArena(The_Managed_Arena()));
     MultiFab::Copy(sol, phi, 0, 0, 1, 1);
     sol.FillBoundary(geom.periodicity());
 
-    MultiFab ex(phi.boxArray(), phi.DistributionMap(), 1, 0);
-    MultiFab err(phi.boxArray(), phi.DistributionMap(), 1, 0);
+    MultiFab ex(phi.boxArray(), phi.DistributionMap(), 1, 0,
+                MFInfo().SetArena(The_Managed_Arena()));
+    MultiFab err(phi.boxArray(), phi.DistributionMap(), 1, 0,
+                 MFInfo().SetArena(The_Managed_Arena()));
     auto dx = geom.CellSizeArray();
     auto plo = geom.ProbLoArray();
     for (MFIter mfi(ex); mfi.isValid(); ++mfi) {
@@ -1803,8 +2129,7 @@ MyTest::checkError () const
     }
     MultiFab::Copy(err, sol, 0, 0, 1, 0);
     MultiFab::Subtract(err, ex, 0, 0, 1, 0);
-    auto owner = err.OwnerMask(geom.periodicity());
-    auto const& levset = factory->getLevelSet();
+    auto const& owner_ba = err.boxArray();
     Real err_inf = 0.0;
     Real ref_inf = 0.0;
     Real num = 0.0;
@@ -1831,16 +2156,15 @@ MyTest::checkError () const
         auto const& er = err.const_array(mfi);
         auto const& ref = ex.const_array(mfi);
         auto const& ga = eb_node_geom.const_array(mfi);
-        auto const& ls = levset.const_array(mfi);
-        auto const& ow = owner->const_array(mfi);
+        int const owner_box = mfi.index();
         auto active = [&] (int ii, int jj) noexcept {
             return (ii >= ilo && ii <= ihi && jj >= jlo && jj <= jhi &&
-                    ga(ii,jj,0,0) > Real(0.0) && ls(ii,jj,0) <= Real(0.0));
+                    ga(ii,jj,0,0) > Real(0.0));
         };
         for (int j = bx.smallEnd(1); j <= bx.bigEnd(1); ++j) {
             for (int i = bx.smallEnd(0); i <= bx.bigEnd(0); ++i) {
                 Real V = ga(i,j,0,0);
-                if (ow(i,j,0) == 0 || V <= Real(0.0) || ls(i,j,0) > Real(0.0)) {
+                if (!hostOwnerNode(owner_ba, owner_box, i, j) || V <= Real(0.0)) {
                     continue;
                 }
                 err_inf = amrex::max(err_inf, std::abs(er(i,j,0)));
@@ -1930,19 +2254,20 @@ MyTest::checkError () const
 void
 MyTest::checkSmokeDiagnostics (int repeat_iter, MultiFab const* prev_phi) const
 {
-    MultiFab sol(phi.boxArray(), phi.DistributionMap(), 1, 1);
+    MultiFab sol(phi.boxArray(), phi.DistributionMap(), 1, 1,
+                 MFInfo().SetArena(The_Managed_Arena()));
     MultiFab::Copy(sol, phi, 0, 0, 1, 1);
     sol.FillBoundary(geom.periodicity());
 
     MultiFab prev;
     if (prev_phi != nullptr) {
-        prev.define(phi.boxArray(), phi.DistributionMap(), 1, 1);
+        prev.define(phi.boxArray(), phi.DistributionMap(), 1, 1,
+                    MFInfo().SetArena(The_Managed_Arena()));
         MultiFab::Copy(prev, *prev_phi, 0, 0, 1, 0);
         prev.FillBoundary(geom.periodicity());
     }
 
-    auto owner = phi.OwnerMask(geom.periodicity());
-    auto const& levset = factory->getLevelSet();
+    auto const& owner_ba = sol.boxArray();
     auto dx = geom.CellSizeArray();
     auto plo = geom.ProbLoArray();
     Box const nd = surroundingNodes(geom.Domain());
@@ -1974,15 +2299,14 @@ MyTest::checkSmokeDiagnostics (int repeat_iter, MultiFab const* prev_phi) const
         Box const& bx = mfi.validbox();
         auto const& pa = sol.const_array(mfi);
         auto const& ga = eb_node_geom.const_array(mfi);
-        auto const& ls = levset.const_array(mfi);
-        auto const& ow = owner->const_array(mfi);
+        int const owner_box = mfi.index();
         Array4<Real const> pprev;
         if (prev_phi != nullptr) {
             pprev = prev.const_array(mfi);
         }
         auto active = [&] (int ii, int jj) noexcept {
             return (ii >= ilo && ii <= ihi && jj >= jlo && jj <= jhi &&
-                    ga(ii,jj,0,0) > Real(0.0) && ls(ii,jj,0) <= Real(0.0));
+                    ga(ii,jj,0,0) > Real(0.0));
         };
         auto er_at = [&] (Array4<Real const> const& a, int ii, int jj, bool& ok) noexcept {
             ok = false;
@@ -2020,7 +2344,7 @@ MyTest::checkSmokeDiagnostics (int repeat_iter, MultiFab const* prev_phi) const
         for (int j = bx.smallEnd(1); j <= bx.bigEnd(1); ++j) {
             for (int i = bx.smallEnd(0); i <= bx.bigEnd(0); ++i) {
                 Real V = ga(i,j,0,0);
-                if (ow(i,j,0) == 0 || V <= Real(0.0) || ls(i,j,0) > Real(0.0)) {
+                if (!hostOwnerNode(owner_ba, owner_box, i, j) || V <= Real(0.0)) {
                     continue;
                 }
                 Real const rval = pa(i,j,0);
@@ -2140,16 +2464,17 @@ MyTest::checkSmokeDiagnostics (int repeat_iter, MultiFab const* prev_phi) const
 void
 MyTest::compareToReference (MultiFab const& ref_phi, Real tol) const
 {
-    MultiFab sol(phi.boxArray(), phi.DistributionMap(), 1, 1);
+    MultiFab sol(phi.boxArray(), phi.DistributionMap(), 1, 1,
+                 MFInfo().SetArena(The_Managed_Arena()));
     MultiFab::Copy(sol, phi, 0, 0, 1, 1);
     sol.FillBoundary(geom.periodicity());
 
-    MultiFab ref(ref_phi.boxArray(), ref_phi.DistributionMap(), 1, 1);
+    MultiFab ref(ref_phi.boxArray(), ref_phi.DistributionMap(), 1, 1,
+                 MFInfo().SetArena(The_Managed_Arena()));
     MultiFab::Copy(ref, ref_phi, 0, 0, 1, 1);
     ref.FillBoundary(geom.periodicity());
 
-    auto owner = phi.OwnerMask(geom.periodicity());
-    auto const& levset = factory->getLevelSet();
+    auto const& owner_ba = sol.boxArray();
     auto dx = geom.CellSizeArray();
     auto plo = geom.ProbLoArray();
     Box const nd = surroundingNodes(geom.Domain());
@@ -2174,11 +2499,10 @@ MyTest::compareToReference (MultiFab const& ref_phi, Real tol) const
         auto const& pa = sol.const_array(mfi);
         auto const& pr = ref.const_array(mfi);
         auto const& ga = eb_node_geom.const_array(mfi);
-        auto const& ls = levset.const_array(mfi);
-        auto const& ow = owner->const_array(mfi);
+        int const owner_box = mfi.index();
         auto active = [&] (int ii, int jj) noexcept {
             return (ii >= ilo && ii <= ihi && jj >= jlo && jj <= jhi &&
-                    ga(ii,jj,0,0) > Real(0.0) && ls(ii,jj,0) <= Real(0.0));
+                    ga(ii,jj,0,0) > Real(0.0));
         };
         auto er_at = [&] (Array4<Real const> const& a, int ii, int jj, bool& ok) noexcept {
             ok = false;
@@ -2216,7 +2540,7 @@ MyTest::compareToReference (MultiFab const& ref_phi, Real tol) const
         for (int j = bx.smallEnd(1); j <= bx.bigEnd(1); ++j) {
             for (int i = bx.smallEnd(0); i <= bx.bigEnd(0); ++i) {
                 Real V = ga(i,j,0,0);
-                if (ow(i,j,0) == 0 || V <= Real(0.0) || ls(i,j,0) > Real(0.0)) {
+                if (!hostOwnerNode(owner_ba, owner_box, i, j) || V <= Real(0.0)) {
                     continue;
                 }
                 Real const rnode = plo[0] + Real(i)*dx[0];

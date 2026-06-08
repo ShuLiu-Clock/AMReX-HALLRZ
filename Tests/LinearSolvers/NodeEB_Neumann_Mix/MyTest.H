@@ -11,15 +11,15 @@ public:
     MyTest();
     void solve();
     void checkError() const;
+    void fillProblem();
+    void setDomainDirichlet();
 
 private:
     void readParameters();
     void initGrids();
     void initEB();
     void initData();
-    void fillProblem();
     void fillEBNodalGeom();
-    void setDomainDirichlet();
     void dumpGeom() const;
 
     int n_cell = 64;
@@ -69,8 +69,8 @@ private:
     int periodic_x = 0;
     int periodic_y = 0;
     int rz_mode = 0;
-    int eb_fvm_rz_metric_mode = 1;
-    int eb_fvm_rz_geom_weighted = 0;
+    int eb_fvm_bc_api_smoke = 0;
+    int eb_fvm_bc_constant_smoke = 0;
 
     int verbose = 2;
     int bottom_verbose = 0;

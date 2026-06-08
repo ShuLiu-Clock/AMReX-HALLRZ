@@ -38,11 +38,15 @@ public:
         m_smooth_num_sweeps = nsweeps;
     }
 
-    // Boundary input layout:
-    // levelbcdata (inhomogeneous Neumann): nComp must be 2*AMREX_SPACEDIM*ncomp
-    // with face components ordered as [xlo, xhi, ylo, yhi, zlo, zhi]
-    // (for each scalar component).
-    // robinbc_a/b/f: same face-component layout as levelbcdata.
+    // Boundary input layout for physical domain faces:
+    // levelbcdata (inhomogeneous Neumann): nComp must be
+    // 2*AMREX_SPACEDIM*ncomp with face components ordered as
+    // [xlo, xhi, ylo, yhi, zlo, zhi] for each scalar component.
+    // levelbcdata stores dphi/dx_i along the positive coordinate axis on
+    // both low and high faces, not outward-normal derivative.
+    // robinbc_a/b/f: same face-component layout as levelbcdata.  They encode
+    // a*phi + b*dphi/dx_i = f, where d/dx_i is again the positive coordinate
+    // derivative on both low and high faces.
     void setLevelBC (int amrlev, const MultiFab* levelbcdata,
                      const MultiFab* robinbc_a = nullptr,
                      const MultiFab* robinbc_b = nullptr,
@@ -179,8 +183,10 @@ protected:
     //                          positive coordinate axis (+x_i), NOT outward-normal.
     Vector<std::unique_ptr<MultiFab>> m_inhomog_neumann_bcval;
     // m_robin_bcval: stores face-resolved Robin BC coefficients
-    //                (a, b, f in a*phi + b*dphi/dn = f), with component layout
+    //                (a, b, f in a*phi + b*dphi/dx_i = f), with component layout
     //                [xlo(a,b,f), xhi(a,b,f), ylo(a,b,f), yhi(a,b,f), zlo(a,b,f), zhi(a,b,f)].
+    //                d/dx_i is the positive coordinate derivative on both
+    //                low and high physical domain faces.
     //                only stored on nodes adjacent to Robin boundary faces.
     Vector<std::unique_ptr<MultiFab>> m_robin_bcval;
     // Robin BC coefficients on all mg levels, generated from mglev=0 data.

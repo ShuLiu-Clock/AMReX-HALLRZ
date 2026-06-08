@@ -216,22 +216,24 @@ public:
                           LinOpBCType bc_type = LinOpBCType::Dirichlet) noexcept;
 
     /**
-    * \brief Set boundary conditions for given level. For cell-centered
-    * solves only.
+    * \brief Set boundary conditions for given level.
     *
     * This must be called for each level.  Argument `levelbcdata` is used to
     * supply Dirichlet or Neumann bc at the physical domain; if those data
     * are homogeneous we can pass nullptr instead of levelbcdata.
-    * Regardless, this function must be called.  If used, the MultiFab
-    * levelbcdata must have one ghost cell.  Only the data outside the
-    * physical domain will be used.  It is assumed that the data in those
-    * ghost cells outside the domain live exactly on the face of the
-    * physical domain.  Argument `amrlev` is relative level such that the
-    * lowest to the solver is always 0.  The optional arguments
-    * robinbc_[a|b|f] provide Robin boundary condition `a*phi + b*dphi/dn =
-    * f`.  Note that `d./dn` is `d./dx` at the upper boundary and `-d./dx`
-    * at the lower boundary, for Robin BC. However, for inhomogeneous
-    * Neumann BC, the value in leveldata is assumed to be `d./dx`.
+    * Regardless, this function must be called.  Argument `amrlev` is relative
+    * level such that the lowest to the solver is always 0.  The optional
+    * arguments robinbc_[a|b|f] provide Robin boundary condition data.
+    *
+    * The data layout and derivative direction are defined by the derived
+    * linear operator, because cell-centered and nodal implementations store
+    * boundary data differently.  MLCellLinOp uses the cell-centered boundary
+    * data layout.  For MLNodeLinOp and MLEBNodeFVLaplacian physical domain
+    * faces, levelbcdata and robinbc_[a|b|f] use face-resolved nodal
+    * components ordered [xlo,xhi,ylo,yhi,zlo,zhi] and the positive coordinate
+    * derivative d./dx_i on low and high faces; they do not use the
+    * outward-normal derivative.  Convert outward-normal data before passing it
+    * to those nodal operators.
     */
     virtual void setLevelBC (int /*amrlev*/, const MF* /*levelbcdata*/,
                              const MF* /*robinbc_a*/ = nullptr,

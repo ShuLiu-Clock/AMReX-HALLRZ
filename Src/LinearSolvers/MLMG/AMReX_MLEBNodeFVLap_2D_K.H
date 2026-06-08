@@ -23,8 +23,7 @@ void mlebndfvlap_scale_rhs (int i, int j, int, Array4<Real> const& rhs,
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
 bool mlebndfvlap_fvm_valid_coarse_node_2d (int i, int j, int k,
                                            Array4<Real const> const& cgeom,
-                                           Array4<int const> const& cmsk,
-                                           int skip_coarse_covered) noexcept
+                                           Array4<int const> const& cmsk) noexcept
 {
     Real const vc = amrex::max(cgeom(i,j,k,0), Real(0.0));
     if (vc <= Real(0.0)) {
@@ -34,37 +33,18 @@ bool mlebndfvlap_fvm_valid_coarse_node_2d (int i, int j, int k,
     // EB-FVM transfer anchors must also be actual coarse correction nodes:
     // dmask=0 is an active unknown, dmask=1 is a homogeneous Dirichlet
     // correction boundary, and dmask<0 is covered/inactive.
-    return (!skip_coarse_covered || cmsk(i,j,k) >= 0);
+    return (cmsk(i,j,k) >= 0);
 }
 
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
 Real mlebndfvlap_fvm_pcoef_2d (int ifi, int jfi, int icq, int jcq, int k,
-                               Array4<Real const> const& cgeom, int p_mode,
-                               Array4<int const> const& cmsk,
-                               int skip_coarse_covered,
-                               int flo, int fhi, int jflo, int jfhi,
-                               int clo, int chi, int jclo, int jchi,
-                               int per0, int per1) noexcept
+                               Array4<Real const> const& cgeom,
+                               Array4<int const> const& cmsk) noexcept
 {
-    auto owner_idx = [] AMREX_GPU_DEVICE (int i, int lo, int hi, int periodic) noexcept -> int
-    {
-        if (!periodic) { return i; }
-        int const n = hi - lo;
-        if (n <= 0) { return lo; }
-        while (i < lo) { i += n; }
-        while (i >= hi) { i -= n; }
-        return i;
-    };
-
-    int const ifo = (p_mode == 2) ? owner_idx(ifi, flo, fhi, per0) : ifi;
-    int const jfo = (p_mode == 2) ? owner_idx(jfi, jflo, jfhi, per1) : jfi;
-    int const qic = (p_mode == 2) ? owner_idx(icq, clo, chi, per0) : icq;
-    int const qjc = (p_mode == 2) ? owner_idx(jcq, jclo, jchi, per1) : jcq;
-
-    int const ic = amrex::coarsen(ifo,2);
-    int const jc = amrex::coarsen(jfo,2);
-    bool const iodd = (ic*2 != ifo);
-    bool const jodd = (jc*2 != jfo);
+    int const ic = amrex::coarsen(ifi,2);
+    int const jc = amrex::coarsen(jfi,2);
+    bool const iodd = (ic*2 != ifi);
+    bool const jodd = (jc*2 != jfi);
 
     Real wx[2] = {Real(1.0), Real(0.0)};
     Real wy[2] = {Real(1.0), Real(0.0)};
@@ -79,19 +59,13 @@ Real mlebndfvlap_fvm_pcoef_2d (int ifi, int jfi, int icq, int jcq, int k,
         for (int ox = 0; ox < nx; ++ox) {
             int icn = ic + ox;
             int jcn = jc + oy;
-            if (p_mode == 2) {
-                icn = owner_idx(icn, clo, chi, per0);
-                jcn = owner_idx(jcn, jclo, jchi, per1);
-            }
-            if (!mlebndfvlap_fvm_valid_coarse_node_2d(icn,jcn,k,cgeom,cmsk,
-                                                       skip_coarse_covered)) {
+            if (!mlebndfvlap_fvm_valid_coarse_node_2d(icn,jcn,k,cgeom,cmsk)) {
                 continue;
             }
-            Real const vc = amrex::max(cgeom(icn,jcn,k,0), Real(0.0));
             Real const wbase = wx[ox] * wy[oy];
-            Real const w = (p_mode == 0) ? (wbase * vc) : wbase;
+            Real const w = wbase;
             wsum += w;
-            if (icn == qic && jcn == qjc) { wq += w; }
+            if (icn == icq && jcn == jcq) { wq += w; }
         }
     }
     return (wsum > Real(0.0)) ? (wq/wsum) : Real(0.0);
@@ -100,75 +74,44 @@ Real mlebndfvlap_fvm_pcoef_2d (int ifi, int jfi, int icq, int jcq, int k,
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
 Real mlebndfvlap_fvm_semi_pcoef_2d (int ifi, int jfi, int icq, int jcq, int k,
                                     Array4<Real const> const& cgeom, int semi_dir,
-                                    Array4<int const> const& cmsk,
-                                    int p_mode, int skip_coarse_covered,
-                                    int flo, int fhi, int jflo, int jfhi,
-                                    int clo, int chi, int jclo, int jchi,
-                                    int per0, int per1) noexcept
+                                    Array4<int const> const& cmsk) noexcept
 {
-    auto owner_idx = [] AMREX_GPU_DEVICE (int i, int lo, int hi, int periodic) noexcept -> int
-    {
-        if (!periodic) { return i; }
-        int const n = hi - lo;
-        if (n <= 0) { return lo; }
-        while (i < lo) { i += n; }
-        while (i >= hi) { i -= n; }
-        return i;
-    };
-
-    int const ifo = (p_mode == 2) ? owner_idx(ifi, flo, fhi, per0) : ifi;
-    int const jfo = (p_mode == 2) ? owner_idx(jfi, jflo, jfhi, per1) : jfi;
-    int const qic = (p_mode == 2) ? owner_idx(icq, clo, chi, per0) : icq;
-    int const qjc = (p_mode == 2) ? owner_idx(jcq, jclo, jchi, per1) : jcq;
-
     if (semi_dir == 0) {
-        int const jc = amrex::coarsen(jfo,2);
-        bool const jodd = (jc*2 != jfo);
+        int const jc = amrex::coarsen(jfi,2);
+        bool const jodd = (jc*2 != jfi);
         if (!jodd) {
-            int const jco = (p_mode == 2) ? owner_idx(jc, jclo, jchi, per1) : jc;
-            return (qic == ifo && qjc == jco &&
-                    mlebndfvlap_fvm_valid_coarse_node_2d(ifo,jco,k,cgeom,cmsk,
-                                                         skip_coarse_covered))
+            return (icq == ifi && jcq == jc &&
+                    mlebndfvlap_fvm_valid_coarse_node_2d(ifi,jc,k,cgeom,cmsk))
                 ? Real(1.0) : Real(0.0);
         }
-        int const jc0 = (p_mode == 2) ? owner_idx(jc  , jclo, jchi, per1) : jc;
-        int const jc1 = (p_mode == 2) ? owner_idx(jc+1, jclo, jchi, per1) : jc+1;
-        if (qic != ifo || !(qjc == jc0 || qjc == jc1)) { return Real(0.0); }
-        bool const valid0 = mlebndfvlap_fvm_valid_coarse_node_2d(ifo,jc0,k,cgeom,cmsk,
-                                                                 skip_coarse_covered);
-        bool const valid1 = mlebndfvlap_fvm_valid_coarse_node_2d(ifo,jc1,k,cgeom,cmsk,
-                                                                 skip_coarse_covered);
-        Real const vc0 = valid0 ? amrex::max(cgeom(ifo,jc0,k,0), Real(0.0)) : Real(0.0);
-        Real const vc1 = valid1 ? amrex::max(cgeom(ifo,jc1,k,0), Real(0.0)) : Real(0.0);
-        Real const w0 = (p_mode == 0) ? vc0 : (valid0 ? Real(0.5) : Real(0.0));
-        Real const w1 = (p_mode == 0) ? vc1 : (valid1 ? Real(0.5) : Real(0.0));
+        int const jc0 = jc;
+        int const jc1 = jc+1;
+        if (icq != ifi || !(jcq == jc0 || jcq == jc1)) { return Real(0.0); }
+        bool const valid0 = mlebndfvlap_fvm_valid_coarse_node_2d(ifi,jc0,k,cgeom,cmsk);
+        bool const valid1 = mlebndfvlap_fvm_valid_coarse_node_2d(ifi,jc1,k,cgeom,cmsk);
+        Real const w0 = valid0 ? Real(0.5) : Real(0.0);
+        Real const w1 = valid1 ? Real(0.5) : Real(0.0);
         Real const ws = w0 + w1;
         if (ws <= Real(0.0)) { return Real(0.0); }
-        return (qjc == jc0) ? (w0/ws) : (w1/ws);
+        return (jcq == jc0) ? (w0/ws) : (w1/ws);
     } else {
-        int const ic = amrex::coarsen(ifo,2);
-        bool const iodd = (ic*2 != ifo);
+        int const ic = amrex::coarsen(ifi,2);
+        bool const iodd = (ic*2 != ifi);
         if (!iodd) {
-            int const ico = (p_mode == 2) ? owner_idx(ic, clo, chi, per0) : ic;
-            return (qic == ico && qjc == jfo &&
-                    mlebndfvlap_fvm_valid_coarse_node_2d(ico,jfo,k,cgeom,cmsk,
-                                                         skip_coarse_covered))
+            return (icq == ic && jcq == jfi &&
+                    mlebndfvlap_fvm_valid_coarse_node_2d(ic,jfi,k,cgeom,cmsk))
                 ? Real(1.0) : Real(0.0);
         }
-        int const ic0 = (p_mode == 2) ? owner_idx(ic  , clo, chi, per0) : ic;
-        int const ic1 = (p_mode == 2) ? owner_idx(ic+1, clo, chi, per0) : ic+1;
-        if (qjc != jfo || !(qic == ic0 || qic == ic1)) { return Real(0.0); }
-        bool const valid0 = mlebndfvlap_fvm_valid_coarse_node_2d(ic0,jfo,k,cgeom,cmsk,
-                                                                 skip_coarse_covered);
-        bool const valid1 = mlebndfvlap_fvm_valid_coarse_node_2d(ic1,jfo,k,cgeom,cmsk,
-                                                                 skip_coarse_covered);
-        Real const vc0 = valid0 ? amrex::max(cgeom(ic0,jfo,k,0), Real(0.0)) : Real(0.0);
-        Real const vc1 = valid1 ? amrex::max(cgeom(ic1,jfo,k,0), Real(0.0)) : Real(0.0);
-        Real const w0 = (p_mode == 0) ? vc0 : (valid0 ? Real(0.5) : Real(0.0));
-        Real const w1 = (p_mode == 0) ? vc1 : (valid1 ? Real(0.5) : Real(0.0));
+        int const ic0 = ic;
+        int const ic1 = ic+1;
+        if (jcq != jfi || !(icq == ic0 || icq == ic1)) { return Real(0.0); }
+        bool const valid0 = mlebndfvlap_fvm_valid_coarse_node_2d(ic0,jfi,k,cgeom,cmsk);
+        bool const valid1 = mlebndfvlap_fvm_valid_coarse_node_2d(ic1,jfi,k,cgeom,cmsk);
+        Real const w0 = valid0 ? Real(0.5) : Real(0.0);
+        Real const w1 = valid1 ? Real(0.5) : Real(0.0);
         Real const ws = w0 + w1;
         if (ws <= Real(0.0)) { return Real(0.0); }
-        return (qic == ic0) ? (w0/ws) : (w1/ws);
+        return (icq == ic0) ? (w0/ws) : (w1/ws);
     }
 }
 
@@ -178,22 +121,8 @@ void mlebndfvlap_fvm_restriction (int i, int j, int k, Array4<Real> const& crse,
                                   Array4<int const> const& cmsk,
                                   Array4<Real const> const& fgeom,
                                   Array4<Real const> const& cgeom,
-                                  int use_induced_mass, int use_integral_residual, int p_mode,
-                                  int skip_coarse_covered,
-                                  int flo, int fhi, int jflo, int jfhi,
-                                  int clo, int chi, int jclo, int jchi,
-                                  int per0, int per1) noexcept
+                                  int use_integral_residual) noexcept
 {
-    auto owner_idx = [] AMREX_GPU_DEVICE (int ii, int lo, int hi, int periodic) noexcept -> int
-    {
-        if (!periodic) { return ii; }
-        int const n = hi - lo;
-        if (n <= 0) { return lo; }
-        while (ii < lo) { ii += n; }
-        while (ii >= hi) { ii -= n; }
-        return ii;
-    };
-
     int const ii = i*2;
     int const jj = j*2;
     if (cmsk(i,j,k) != 0) { crse(i,j,k) = Real(0.0); return; }
@@ -208,25 +137,8 @@ void mlebndfvlap_fvm_restriction (int i, int j, int k, Array4<Real> const& crse,
             int const jfi = jj + dj;
             if (fmsk(ifi,jfi,k) < 0) { continue; }
             Real vf = amrex::max(fgeom(ifi,jfi,k,0), Real(0.0));
-            if (p_mode == 2) {
-                int const ifo = owner_idx(ifi, flo, fhi, per0);
-                int const jfo = owner_idx(jfi, jflo, jfhi, per1);
-                // In periodic quotient-space restriction, only owner sources contribute.
-                if (ifi != ifo || jfi != jfo) { continue; }
-                if (per0 && ifo == flo) {
-                    vf += amrex::max(fgeom(fhi,jfo,k,0), Real(0.0));
-                }
-                if (per1 && jfo == jflo) {
-                    vf += amrex::max(fgeom(ifo,jfhi,k,0), Real(0.0));
-                }
-                if (per0 && per1 && ifo == flo && jfo == jflo) {
-                    vf += amrex::max(fgeom(fhi,jfhi,k,0), Real(0.0));
-                }
-            }
             if (vf <= Real(0.0)) { continue; }
-            Real const p = mlebndfvlap_fvm_pcoef_2d(ifi,jfi,i,j,k,cgeom,p_mode,
-                                                    cmsk,skip_coarse_covered,
-                                                    flo,fhi,jflo,jfhi,clo,chi,jclo,jchi,per0,per1);
+            Real const p = mlebndfvlap_fvm_pcoef_2d(ifi,jfi,i,j,k,cgeom,cmsk);
             if (p <= Real(0.0)) { continue; }
             if (use_integral_residual) {
                 asum += p * fine(ifi,jfi,k);
@@ -237,7 +149,7 @@ void mlebndfvlap_fvm_restriction (int i, int j, int k, Array4<Real> const& crse,
             }
         }
     }
-    Real const denom = use_integral_residual ? Real(1.0) : (use_induced_mass ? wsum : mc);
+    Real const denom = use_integral_residual ? Real(1.0) : mc;
     crse(i,j,k) = (denom > Real(0.0)) ? (asum / denom) : Real(0.0);
 }
 
@@ -248,22 +160,8 @@ void mlebndfvlap_fvm_semi_restriction (int i, int j, int k, Array4<Real> const& 
                                        Array4<int const> const& cmsk,
                                        Array4<Real const> const& fgeom,
                                        Array4<Real const> const& cgeom, int idir,
-                                       int use_induced_mass, int use_integral_residual, int p_mode,
-                                       int skip_coarse_covered,
-                                       int flo, int fhi, int jflo, int jfhi,
-                                       int clo, int chi, int jclo, int jchi,
-                                       int per0, int per1) noexcept
+                                       int use_integral_residual) noexcept
 {
-    auto owner_idx = [] AMREX_GPU_DEVICE (int ii, int lo, int hi, int periodic) noexcept -> int
-    {
-        if (!periodic) { return ii; }
-        int const n = hi - lo;
-        if (n <= 0) { return lo; }
-        while (ii < lo) { ii += n; }
-        while (ii >= hi) { ii -= n; }
-        return ii;
-    };
-
     if (cmsk(i,j,k) != 0) { crse(i,j,k) = Real(0.0); return; }
     Real const mc = amrex::max(cgeom(i,j,k,0), Real(0.0));
     if (mc <= Real(0.0)) { crse(i,j,k) = Real(0.0); return; }
@@ -277,25 +175,8 @@ void mlebndfvlap_fvm_semi_restriction (int i, int j, int k, Array4<Real> const& 
             int const ifi = ii + di;
             if (fmsk(ifi,jj,k) < 0) { continue; }
             Real vf = amrex::max(fgeom(ifi,jj,k,0), Real(0.0));
-            if (p_mode == 2) {
-                int const ifo = owner_idx(ifi, flo, fhi, per0);
-                int const jfo = owner_idx(jj, jflo, jfhi, per1);
-                if (ifi != ifo || jj != jfo) { continue; }
-                if (per0 && ifo == flo) {
-                    vf += amrex::max(fgeom(fhi,jfo,k,0), Real(0.0));
-                }
-                if (per1 && jfo == jflo) {
-                    vf += amrex::max(fgeom(ifo,jfhi,k,0), Real(0.0));
-                }
-                if (per0 && per1 && ifo == flo && jfo == jflo) {
-                    vf += amrex::max(fgeom(fhi,jfhi,k,0), Real(0.0));
-                }
-            }
             if (vf <= Real(0.0)) { continue; }
-            Real const p = mlebndfvlap_fvm_semi_pcoef_2d(ifi,jj,i,j,k,cgeom,1,cmsk,
-                                                         p_mode,skip_coarse_covered,
-                                                         flo,fhi,jflo,jfhi,clo,chi,jclo,jchi,
-                                                         per0,per1);
+            Real const p = mlebndfvlap_fvm_semi_pcoef_2d(ifi,jj,i,j,k,cgeom,1,cmsk);
             if (p <= Real(0.0)) { continue; }
             if (use_integral_residual) {
                 asum += p * fine(ifi,jj,k);
@@ -305,7 +186,7 @@ void mlebndfvlap_fvm_semi_restriction (int i, int j, int k, Array4<Real> const& 
                 wsum += vf * p;
             }
         }
-        Real const denom = use_integral_residual ? Real(1.0) : (use_induced_mass ? wsum : mc);
+        Real const denom = use_integral_residual ? Real(1.0) : mc;
         crse(i,j,k) = (denom > Real(0.0)) ? (asum / denom) : Real(0.0);
     } else if (idir == 0) {
         int const ii = i;
@@ -316,25 +197,8 @@ void mlebndfvlap_fvm_semi_restriction (int i, int j, int k, Array4<Real> const& 
             int const jfi = jj + dj;
             if (fmsk(ii,jfi,k) < 0) { continue; }
             Real vf = amrex::max(fgeom(ii,jfi,k,0), Real(0.0));
-            if (p_mode == 2) {
-                int const ifo = owner_idx(ii, flo, fhi, per0);
-                int const jfo = owner_idx(jfi, jflo, jfhi, per1);
-                if (ii != ifo || jfi != jfo) { continue; }
-                if (per0 && ifo == flo) {
-                    vf += amrex::max(fgeom(fhi,jfo,k,0), Real(0.0));
-                }
-                if (per1 && jfo == jflo) {
-                    vf += amrex::max(fgeom(ifo,jfhi,k,0), Real(0.0));
-                }
-                if (per0 && per1 && ifo == flo && jfo == jflo) {
-                    vf += amrex::max(fgeom(fhi,jfhi,k,0), Real(0.0));
-                }
-            }
             if (vf <= Real(0.0)) { continue; }
-            Real const p = mlebndfvlap_fvm_semi_pcoef_2d(ii,jfi,i,j,k,cgeom,0,cmsk,
-                                                         p_mode,skip_coarse_covered,
-                                                         flo,fhi,jflo,jfhi,clo,chi,jclo,jchi,
-                                                         per0,per1);
+            Real const p = mlebndfvlap_fvm_semi_pcoef_2d(ii,jfi,i,j,k,cgeom,0,cmsk);
             if (p <= Real(0.0)) { continue; }
             if (use_integral_residual) {
                 asum += p * fine(ii,jfi,k);
@@ -344,7 +208,7 @@ void mlebndfvlap_fvm_semi_restriction (int i, int j, int k, Array4<Real> const& 
                 wsum += vf * p;
             }
         }
-        Real const denom = use_integral_residual ? Real(1.0) : (use_induced_mass ? wsum : mc);
+        Real const denom = use_integral_residual ? Real(1.0) : mc;
         crse(i,j,k) = (denom > Real(0.0)) ? (asum / denom) : Real(0.0);
     } else {
         crse(i,j,k) = Real(0.0);
@@ -355,30 +219,14 @@ AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
 void mlebndfvlap_fvm_interpadd (int i, int j, int k, Array4<Real> const& fine,
                                 Array4<Real const> const& crse, Array4<int const> const& fmsk,
                                 Array4<Real const> const& cgeom,
-                                Array4<int const> const& cmsk,
-                                int p_mode, int skip_coarse_covered,
-                                int flo, int fhi, int jflo, int jfhi,
-                                int clo, int chi, int jclo, int jchi,
-                                int per0, int per1) noexcept
+                                Array4<int const> const& cmsk) noexcept
 {
     if (fmsk(i,j,k)) { return; }
 
-    auto owner_idx = [] AMREX_GPU_DEVICE (int ii, int lo, int hi, int periodic) noexcept -> int
-    {
-        if (!periodic) { return ii; }
-        int const n = hi - lo;
-        if (n <= 0) { return lo; }
-        while (ii < lo) { ii += n; }
-        while (ii >= hi) { ii -= n; }
-        return ii;
-    };
-
-    int const ifo = (p_mode == 2) ? owner_idx(i, flo, fhi, per0) : i;
-    int const jfo = (p_mode == 2) ? owner_idx(j, jflo, jfhi, per1) : j;
-    int const ic = amrex::coarsen(ifo,2);
-    int const jc = amrex::coarsen(jfo,2);
-    bool const iodd = (ic*2 != ifo);
-    bool const jodd = (jc*2 != jfo);
+    int const ic = amrex::coarsen(i,2);
+    int const jc = amrex::coarsen(j,2);
+    bool const iodd = (ic*2 != i);
+    bool const jodd = (jc*2 != j);
 
     Real wx[2] = {Real(1.0), Real(0.0)};
     Real wy[2] = {Real(1.0), Real(0.0)};
@@ -393,17 +241,11 @@ void mlebndfvlap_fvm_interpadd (int i, int j, int k, Array4<Real> const& fine,
         for (int ox = 0; ox < nx; ++ox) {
             int icn = ic + ox;
             int jcn = jc + oy;
-            if (p_mode == 2) {
-                icn = owner_idx(icn, clo, chi, per0);
-                jcn = owner_idx(jcn, jclo, jchi, per1);
-            }
-            if (!mlebndfvlap_fvm_valid_coarse_node_2d(icn,jcn,k,cgeom,cmsk,
-                                                       skip_coarse_covered)) {
+            if (!mlebndfvlap_fvm_valid_coarse_node_2d(icn,jcn,k,cgeom,cmsk)) {
                 continue;
             }
-            Real const vc = amrex::max(cgeom(icn,jcn,k,0), Real(0.0));
             Real const wbase = wx[ox] * wy[oy];
-            Real const w = (p_mode == 0) ? (wbase * vc) : wbase;
+            Real const w = wbase;
             asum += w * crse(icn,jcn,k);
             wsum += w;
         }
@@ -418,75 +260,47 @@ void mlebndfvlap_fvm_semi_interpadd (int i, int j, int k, Array4<Real> const& fi
                                      Array4<Real const> const& crse, Array4<int const> const& fmsk,
                                      Array4<Real const> const& cgeom,
                                      Array4<int const> const& cmsk,
-                                     int semi_dir, int p_mode, int skip_coarse_covered,
-                                     int flo, int fhi, int jflo, int jfhi,
-                                     int clo, int chi, int jclo, int jchi,
-                                     int per0, int per1) noexcept
+                                     int semi_dir) noexcept
 {
     if (fmsk(i,j,k)) { return; }
 
-    auto owner_idx = [] AMREX_GPU_DEVICE (int ii, int lo, int hi, int periodic) noexcept -> int
-    {
-        if (!periodic) { return ii; }
-        int const n = hi - lo;
-        if (n <= 0) { return lo; }
-        while (ii < lo) { ii += n; }
-        while (ii >= hi) { ii -= n; }
-        return ii;
-    };
-
-    int const ifo = (p_mode == 2) ? owner_idx(i, flo, fhi, per0) : i;
-    int const jfo = (p_mode == 2) ? owner_idx(j, jflo, jfhi, per1) : j;
-
     if (semi_dir == 0) {
-        int const jc = amrex::coarsen(jfo,2);
-        bool const jodd = (jc*2 != jfo);
+        int const jc = amrex::coarsen(j,2);
+        bool const jodd = (jc*2 != j);
         if (!jodd) {
-            int const jco = (p_mode == 2) ? owner_idx(jc, jclo, jchi, per1) : jc;
-            if (mlebndfvlap_fvm_valid_coarse_node_2d(ifo,jco,k,cgeom,cmsk,
-                                                     skip_coarse_covered)) {
-                fine(i,j,k) += crse(ifo,jco,k);
+            if (mlebndfvlap_fvm_valid_coarse_node_2d(i,jc,k,cgeom,cmsk)) {
+                fine(i,j,k) += crse(i,jc,k);
             }
             return;
         }
-        int const jc0 = (p_mode == 2) ? owner_idx(jc  , jclo, jchi, per1) : jc;
-        int const jc1 = (p_mode == 2) ? owner_idx(jc+1, jclo, jchi, per1) : jc+1;
-        bool const valid0 = mlebndfvlap_fvm_valid_coarse_node_2d(ifo,jc0,k,cgeom,cmsk,
-                                                                 skip_coarse_covered);
-        bool const valid1 = mlebndfvlap_fvm_valid_coarse_node_2d(ifo,jc1,k,cgeom,cmsk,
-                                                                 skip_coarse_covered);
-        Real const vc0 = valid0 ? amrex::max(cgeom(ifo,jc0,k,0), Real(0.0)) : Real(0.0);
-        Real const vc1 = valid1 ? amrex::max(cgeom(ifo,jc1,k,0), Real(0.0)) : Real(0.0);
-        Real w0 = (p_mode == 0) ? vc0 : (valid0 ? Real(0.5) : Real(0.0));
-        Real w1 = (p_mode == 0) ? vc1 : (valid1 ? Real(0.5) : Real(0.0));
+        int const jc0 = jc;
+        int const jc1 = jc+1;
+        bool const valid0 = mlebndfvlap_fvm_valid_coarse_node_2d(i,jc0,k,cgeom,cmsk);
+        bool const valid1 = mlebndfvlap_fvm_valid_coarse_node_2d(i,jc1,k,cgeom,cmsk);
+        Real w0 = valid0 ? Real(0.5) : Real(0.0);
+        Real w1 = valid1 ? Real(0.5) : Real(0.0);
         Real ws = w0 + w1;
         if (ws > Real(0.0)) {
-            fine(i,j,k) += (w0*crse(ifo,jc0,k) + w1*crse(ifo,jc1,k))/ws;
+            fine(i,j,k) += (w0*crse(i,jc0,k) + w1*crse(i,jc1,k))/ws;
         }
     } else {
-        int const ic = amrex::coarsen(ifo,2);
-        bool const iodd = (ic*2 != ifo);
+        int const ic = amrex::coarsen(i,2);
+        bool const iodd = (ic*2 != i);
         if (!iodd) {
-            int const ico = (p_mode == 2) ? owner_idx(ic, clo, chi, per0) : ic;
-            if (mlebndfvlap_fvm_valid_coarse_node_2d(ico,jfo,k,cgeom,cmsk,
-                                                     skip_coarse_covered)) {
-                fine(i,j,k) += crse(ico,jfo,k);
+            if (mlebndfvlap_fvm_valid_coarse_node_2d(ic,j,k,cgeom,cmsk)) {
+                fine(i,j,k) += crse(ic,j,k);
             }
             return;
         }
-        int const ic0 = (p_mode == 2) ? owner_idx(ic  , clo, chi, per0) : ic;
-        int const ic1 = (p_mode == 2) ? owner_idx(ic+1, clo, chi, per0) : ic+1;
-        bool const valid0 = mlebndfvlap_fvm_valid_coarse_node_2d(ic0,jfo,k,cgeom,cmsk,
-                                                                 skip_coarse_covered);
-        bool const valid1 = mlebndfvlap_fvm_valid_coarse_node_2d(ic1,jfo,k,cgeom,cmsk,
-                                                                 skip_coarse_covered);
-        Real const vc0 = valid0 ? amrex::max(cgeom(ic0,jfo,k,0), Real(0.0)) : Real(0.0);
-        Real const vc1 = valid1 ? amrex::max(cgeom(ic1,jfo,k,0), Real(0.0)) : Real(0.0);
-        Real w0 = (p_mode == 0) ? vc0 : (valid0 ? Real(0.5) : Real(0.0));
-        Real w1 = (p_mode == 0) ? vc1 : (valid1 ? Real(0.5) : Real(0.0));
+        int const ic0 = ic;
+        int const ic1 = ic+1;
+        bool const valid0 = mlebndfvlap_fvm_valid_coarse_node_2d(ic0,j,k,cgeom,cmsk);
+        bool const valid1 = mlebndfvlap_fvm_valid_coarse_node_2d(ic1,j,k,cgeom,cmsk);
+        Real w0 = valid0 ? Real(0.5) : Real(0.0);
+        Real w1 = valid1 ? Real(0.5) : Real(0.0);
         Real ws = w0 + w1;
         if (ws > Real(0.0)) {
-            fine(i,j,k) += (w0*crse(ic0,jfo,k) + w1*crse(ic1,jfo,k))/ws;
+            fine(i,j,k) += (w0*crse(ic0,j,k) + w1*crse(ic1,j,k))/ws;
         }
     }
 }
@@ -498,34 +312,23 @@ mlebndfvlap_physbc_rhscoef_2d_ebfvm (int face_comp, int idim, int i, int j, int 
                                      Array4<Real const> const& levset,
                                      Array4<Real const> const& geom,
                                      Real sigma_dim,
-                                     int is_rz, int rz_metric_mode, int rz_geom_weighted,
+                                     int is_rz,
                                      Real rlo, Real dr, int ilo_dom) noexcept
 {
     if (dmsk(i,j,k) != 0 || levset(i,j,k) > Real(0.0) || geom(i,j,k,0) <= Real(0.0)) {
         return Real(0.0);
     }
 
-    if (!(is_rz && rz_metric_mode != 0)) {
+    if (!is_rz) {
         return sigma_dim * geom(i,j,k,face_comp) / geom(i,j,k,0);
     }
 
     Real const rnode = rlo + Real(i) * dr;
-    Real rcv = Real(1.0);
-    Real Vr = geom(i,j,k,0);
-    if (!rz_geom_weighted) {
-        if (rlo == Real(0.0) && i == ilo_dom) {
-            rcv = Real(0.25) * dr;
-        } else {
-            rcv = amrex::max(rnode, Real(0.25) * dr);
-        }
-        Vr *= rcv;
-    }
+    Real const rcv = (rlo == Real(0.0) && i == ilo_dom)
+        ? Real(0.25) * dr
+        : amrex::max(rnode, Real(0.25) * dr);
+    Real const Vr = geom(i,j,k,0) * rcv;
     if (Vr <= Real(0.0)) { return Real(0.0); }
-
-    if (rz_geom_weighted) {
-        // geom stores already metric-weighted dual-face measures and control volume.
-        return sigma_dim * geom(i,j,k,face_comp) / Vr;
-    }
 
     if (idim == 0) {
         if (rnode == Real(0.0)) { return Real(0.0); }
@@ -536,6 +339,24 @@ mlebndfvlap_physbc_rhscoef_2d_ebfvm (int face_comp, int idim, int i, int j, int 
 }
 
 #ifdef AMREX_USE_EB
+constexpr int mlebndfvlap_eb_flux_tau_comp = 0;
+constexpr int mlebndfvlap_eb_flux_mj0_comp = 4;
+constexpr int mlebndfvlap_eb_flux_mg_comp = 5;
+constexpr int mlebndfvlap_eb_flux_active_comp = 6;
+constexpr int mlebndfvlap_eb_flux_ncomp = 7;
+
+constexpr int mlebndfvlap_eb_flux_geom_tau_comp = 0;
+constexpr int mlebndfvlap_eb_flux_geom_msigma_comp = 4;
+constexpr int mlebndfvlap_eb_flux_geom_d_comp = 5;
+constexpr int mlebndfvlap_eb_flux_geom_active_comp = 6;
+constexpr int mlebndfvlap_eb_flux_geom_ncomp = 7;
+
+constexpr int mlebndfvlap_eb_fvm_op_xm_comp = 0;
+constexpr int mlebndfvlap_eb_fvm_op_xp_comp = 1;
+constexpr int mlebndfvlap_eb_fvm_op_ym_comp = 2;
+constexpr int mlebndfvlap_eb_fvm_op_yp_comp = 3;
+constexpr int mlebndfvlap_eb_fvm_op_ncomp = 4;
+
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
 int mlebndfvlap_eb_w_bilinear_masked_2d (Real fx, Real fy, int const valid[4], Real w[4]) noexcept
 {
@@ -617,7 +438,6 @@ int mlebndfvlap_eb_w_constrained_2d (Real fx, Real fy, int const valid_in[4], Re
         int m = active[0] + active[1] + active[2] + active[3];
         if (m == 0) { break; }
 
-        bool use_sum = true;
         bool use_x = false;
         bool use_y = false;
         int xmin = 1, xmax = 0, ymin = 1, ymax = 0;
@@ -633,7 +453,7 @@ int mlebndfvlap_eb_w_constrained_2d (Real fx, Real fy, int const valid_in[4], Re
         int q = 1 + (use_x ? 1 : 0) + (use_y ? 1 : 0);
         if (q > m && use_y) { use_y = false; --q; }
         if (q > m && use_x) { use_x = false; --q; }
-        AMREX_ASSERT(use_sum && q >= 1 && q <= 3);
+        AMREX_ASSERT(q >= 1 && q <= 3);
 
         Real A[3][4] = {{Real(0.0),Real(0.0),Real(0.0),Real(0.0)},
                         {Real(0.0),Real(0.0),Real(0.0),Real(0.0)},
@@ -781,6 +601,475 @@ int mlebndfvlap_eb_w_segment_quad_2d (Real fx, Real fy,
 }
 
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
+Real mlebndfvlap_eb_segment_len_scale_2d (Real nx, Real ny,
+                                          Real dx, Real dy, int len_mode) noexcept
+{
+    if (len_mode == 0) {
+        return Real(0.5) * (dx + dy);
+    } else if (len_mode == 1) {
+        return std::hypot(dx*ny, dy*nx);
+    }
+    return Real(1.0);
+}
+
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
+Real mlebndfvlap_eb_segment_ravg_2d (int i, Real fx,
+                                     Real nx, Real ny,
+                                     Real dx, Real dy,
+                                     Real ba, Real len_scale,
+                                     Real rlo) noexcept
+{
+    Real const tx = -ny;
+    Real const half_len = Real(0.5) * ba * len_scale;
+    Real const gauss_absc = Real(0.57735026918962576451);
+    Real const s = half_len * gauss_absc;
+    Real r_avg = Real(0.0);
+    for (int iq = 0; iq < 2; ++iq) {
+        Real const sign = (iq == 0) ? Real(-1.0) : Real(1.0);
+        Real fxq = fx + sign * s * tx / dx;
+        fxq = amrex::max(Real(0.0), amrex::min(Real(1.0), fxq));
+        Real const rq = amrex::max(rlo + (Real(i) + fxq) * dx, Real(0.25)*dx);
+        r_avg += Real(0.5) * rq;
+    }
+    return r_avg;
+}
+
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
+Real mlebndfvlap_eb_normal_distance_2d (Real nx, Real ny, Real dx, Real dy) noexcept
+{
+    Real const inv_hn2 = (nx*nx)/(dx*dx) + (ny*ny)/(dy*dy);
+    if (inv_hn2 > Real(0.0)) {
+        return Real(0.5) / std::sqrt(inv_hn2);
+    }
+    return Real(0.25) * (dx + dy);
+}
+
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
+void mlebndfvlap_eb_build_fvm_op_record_2d (
+    int i, int j, int k,
+    Array4<Real> const& op_rec_arr,
+    Array4<Real const> const& levset_arr,
+    Array4<int const> const& dmsk_arr,
+    Array4<Real const> const& geom_arr,
+    int is_rz, Real rlo,
+    Real sigx, Real sigy, Real dx, Real dy,
+    int ilo, int ihi, int jlo, int jhi, int ilo_dom) noexcept
+{
+    for (int n = 0; n < mlebndfvlap_eb_fvm_op_ncomp; ++n) {
+        op_rec_arr(i,j,k,n) = Real(0.0);
+    }
+
+    if (dmsk_arr(i,j,k) != 0 || levset_arr(i,j,k) > Real(0.0)) { return; }
+
+    Real const V = geom_arr(i,j,k,0);
+    if (V <= Real(0.0)) { return; }
+
+    if (is_rz) {
+        Real const rnode = rlo + Real(i)*dx;
+        Real const rcv = (rlo == Real(0.0) && i == ilo_dom)
+            ? Real(0.25) * dx
+            : amrex::max(rnode, Real(0.25) * dx);
+        Real const rm = amrex::max(rnode - Real(0.5)*dx, Real(0.0));
+        Real const rp = amrex::max(rnode + Real(0.5)*dx, Real(0.0));
+
+        if (i > ilo && (dmsk_arr(i-1,j,k) > 0 || levset_arr(i-1,j,k) <= Real(0.0))) {
+            op_rec_arr(i,j,k,mlebndfvlap_eb_fvm_op_xm_comp) =
+                sigx * geom_arr(i,j,k,1) * rm / dx;
+        }
+        if (i < ihi && (dmsk_arr(i+1,j,k) > 0 || levset_arr(i+1,j,k) <= Real(0.0))) {
+            op_rec_arr(i,j,k,mlebndfvlap_eb_fvm_op_xp_comp) =
+                sigx * geom_arr(i,j,k,2) * rp / dx;
+        }
+        if (j > jlo && (dmsk_arr(i,j-1,k) > 0 || levset_arr(i,j-1,k) <= Real(0.0))) {
+            op_rec_arr(i,j,k,mlebndfvlap_eb_fvm_op_ym_comp) =
+                sigy * geom_arr(i,j,k,3) * rcv / dy;
+        }
+        if (j < jhi && (dmsk_arr(i,j+1,k) > 0 || levset_arr(i,j+1,k) <= Real(0.0))) {
+            op_rec_arr(i,j,k,mlebndfvlap_eb_fvm_op_yp_comp) =
+                sigy * geom_arr(i,j,k,4) * rcv / dy;
+        }
+    } else {
+        Real const invV = Real(1.0) / V;
+        if (i > ilo && (dmsk_arr(i-1,j,k) > 0 || levset_arr(i-1,j,k) <= Real(0.0))) {
+            op_rec_arr(i,j,k,mlebndfvlap_eb_fvm_op_xm_comp) =
+                sigx * geom_arr(i,j,k,1) / dx * invV;
+        }
+        if (i < ihi && (dmsk_arr(i+1,j,k) > 0 || levset_arr(i+1,j,k) <= Real(0.0))) {
+            op_rec_arr(i,j,k,mlebndfvlap_eb_fvm_op_xp_comp) =
+                sigx * geom_arr(i,j,k,2) / dx * invV;
+        }
+        if (j > jlo && (dmsk_arr(i,j-1,k) > 0 || levset_arr(i,j-1,k) <= Real(0.0))) {
+            op_rec_arr(i,j,k,mlebndfvlap_eb_fvm_op_ym_comp) =
+                sigy * geom_arr(i,j,k,3) / dy * invV;
+        }
+        if (j < jhi && (dmsk_arr(i,j+1,k) > 0 || levset_arr(i,j+1,k) <= Real(0.0))) {
+            op_rec_arr(i,j,k,mlebndfvlap_eb_fvm_op_yp_comp) =
+                sigy * geom_arr(i,j,k,4) / dy * invV;
+        }
+    }
+}
+
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
+void mlebndfvlap_eb_build_flux_geom_record_2d (
+    int i, int j, int k,
+    Array4<Real> const& geom_rec_arr,
+    Array4<Real const> const& ba_arr,
+    Array4<Real const> const& bc_arr,
+    Array4<Real const> const& bn_arr,
+    Array4<EBCellFlag const> const& flg_arr,
+    Array4<int const> const& dmsk_arr,
+    Array4<Real const> const& geom_arr, int have_geom,
+    int is_rz, Real rlo,
+    Real dx, Real dy, Real sigma_eb,
+    int len_mode, Real flux_scale, int redist_mode,
+    int nd_lo_x, int nd_hi_x, int nd_lo_y, int nd_hi_y) noexcept
+{
+    for (int n = 0; n < mlebndfvlap_eb_flux_geom_ncomp; ++n) {
+        geom_rec_arr(i,j,k,n) = Real(0.0);
+    }
+
+    if (!flg_arr(i,j,k).isSingleValued()) { return; }
+
+    Real const ba = ba_arr(i,j,k);
+    if (ba <= Real(0.0)) { return; }
+
+    Real const nx = bn_arr(i,j,k,0);
+    Real const ny = bn_arr(i,j,k,1);
+    Real const len_scale = mlebndfvlap_eb_segment_len_scale_2d(nx, ny, dx, dy, len_mode);
+    Real measure = ba * len_scale * flux_scale;
+
+    Real const cx = Real(i) + Real(0.5) + bc_arr(i,j,k,0);
+    Real const cy = Real(j) + Real(0.5) + bc_arr(i,j,k,1);
+    Real const fx = amrex::max(Real(0.0), amrex::min(Real(1.0), cx-Real(i)));
+    Real const fy = amrex::max(Real(0.0), amrex::min(Real(1.0), cy-Real(j)));
+    if (is_rz) {
+        Real const r_avg = mlebndfvlap_eb_segment_ravg_2d(i, fx, nx, ny, dx, dy,
+                                                          ba, len_scale, rlo);
+        if (r_avg <= Real(0.0)) { return; }
+        measure *= r_avg;
+    }
+    if (measure <= Real(0.0)) { return; }
+
+    int const ni[4] = {i, i+1, i, i+1};
+    int const nj[4] = {j, j, j+1, j+1};
+    int valid[4] = {0,0,0,0};
+
+#pragma unroll
+    for (int n = 0; n < 4; ++n) {
+        int const ii = ni[n];
+        int const jj = nj[n];
+        if (ii < nd_lo_x || ii > nd_hi_x ||
+            jj < nd_lo_y || jj > nd_hi_y) {
+            continue;
+        }
+        if (dmsk_arr(ii,jj,k) != 0) {
+            continue;
+        }
+        if (have_geom && geom_arr(ii,jj,k,0) <= Real(0.0)) {
+            continue;
+        }
+        valid[n] = 1;
+    }
+
+    Real tau[4];
+    if (mlebndfvlap_eb_w_segment_quad_2d(
+            fx, fy, nx, ny, dx, dy, ba, len_scale, valid, redist_mode,
+            is_rz, rlo + Real(i)*dx, tau) == 0)
+    {
+        return;
+    }
+
+    Real tsum = Real(0.0);
+    int active_count = 0;
+#pragma unroll
+    for (int n = 0; n < 4; ++n) {
+        if (tau[n] > Real(0.0)) {
+            tsum += tau[n];
+            active_count += 1;
+        }
+    }
+    if (tsum <= Real(0.0) || active_count == 0) { return; }
+    Real const inv_tsum = Real(1.0) / tsum;
+#pragma unroll
+    for (int n = 0; n < 4; ++n) {
+        tau[n] = (tau[n] > Real(0.0)) ? (tau[n] * inv_tsum) : Real(0.0);
+    }
+
+    Real const d = mlebndfvlap_eb_normal_distance_2d(nx, ny, dx, dy);
+#pragma unroll
+    for (int n = 0; n < 4; ++n) {
+        geom_rec_arr(i,j,k,mlebndfvlap_eb_flux_geom_tau_comp+n) = tau[n];
+    }
+    geom_rec_arr(i,j,k,mlebndfvlap_eb_flux_geom_msigma_comp) = measure * sigma_eb;
+    geom_rec_arr(i,j,k,mlebndfvlap_eb_flux_geom_d_comp) = d;
+    geom_rec_arr(i,j,k,mlebndfvlap_eb_flux_geom_active_comp) = Real(active_count);
+}
+
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
+void mlebndfvlap_eb_refresh_flux_record_from_geom_2d (
+    int i, int j, int k,
+    Array4<Real> const& rec_arr,
+    Array4<Real const> const& geom_rec_arr,
+    Array4<Real const> const& bc_data) noexcept
+{
+    for (int n = 0; n < mlebndfvlap_eb_flux_ncomp; ++n) {
+        rec_arr(i,j,k,n) = Real(0.0);
+    }
+
+    Real const active_count =
+        geom_rec_arr(i,j,k,mlebndfvlap_eb_flux_geom_active_comp);
+    if (active_count <= Real(0.0)) { return; }
+
+    Real const a = bc_data(i,j,k,0);
+    Real const b = bc_data(i,j,k,1);
+    Real const f = bc_data(i,j,k,2);
+    Real const d = geom_rec_arr(i,j,k,mlebndfvlap_eb_flux_geom_d_comp);
+    Real const denom = b + a*d;
+    if (denom == Real(0.0) || !amrex::Math::isfinite(denom)) { return; }
+
+    Real const inv_denom = Real(1.0) / denom;
+    Real const msigma = geom_rec_arr(i,j,k,mlebndfvlap_eb_flux_geom_msigma_comp);
+#pragma unroll
+    for (int n = 0; n < 4; ++n) {
+        rec_arr(i,j,k,mlebndfvlap_eb_flux_tau_comp+n) =
+            geom_rec_arr(i,j,k,mlebndfvlap_eb_flux_geom_tau_comp+n);
+    }
+    rec_arr(i,j,k,mlebndfvlap_eb_flux_mj0_comp) = msigma * f * inv_denom;
+    rec_arr(i,j,k,mlebndfvlap_eb_flux_mg_comp) = msigma * a * inv_denom;
+    rec_arr(i,j,k,mlebndfvlap_eb_flux_active_comp) = active_count;
+}
+
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
+Real mlebndfvlap_eb_flux_record_node_measure_2d (
+    int i, int j, int k,
+    Array4<Real const> const& geom_arr, int have_geom,
+    int is_rz,
+    Real rlo, Real dx, Real node_vol, int nd_lo_x) noexcept
+{
+    Real vfac = Real(1.0);
+    if (is_rz) {
+        vfac = (rlo == Real(0.0) && i == nd_lo_x)
+            ? Real(0.25)*dx
+            : amrex::max(rlo + Real(i)*dx, Real(0.25)*dx);
+    }
+
+    Real denom = Real(0.0);
+    if (have_geom) {
+        Real const Vi = geom_arr(i,j,k,0);
+        if (Vi > Real(0.0)) {
+            denom = Vi * vfac;
+        }
+    } else {
+        denom = node_vol * vfac;
+    }
+    return denom;
+}
+
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
+void mlebndfvlap_eb_flux_record_apply_rhs_2d (
+    int i, int j, int k,
+    Array4<Real> const& ebinc_arr,
+    Array4<Real const> const& rec_arr,
+    Array4<int const> const& dmsk_arr,
+    Array4<Real const> const& geom_arr, int have_geom,
+    int is_rz,
+    Real rlo, Real dx,
+    Real node_vol,
+    int nd_lo_x, int nd_hi_x, int nd_lo_y, int nd_hi_y,
+    int ndfab_lo_x, int ndfab_hi_x, int ndfab_lo_y, int ndfab_hi_y) noexcept
+{
+    if (rec_arr(i,j,k,mlebndfvlap_eb_flux_active_comp) <= Real(0.0)) { return; }
+
+    Real const mj0 = rec_arr(i,j,k,mlebndfvlap_eb_flux_mj0_comp);
+    if (mj0 == Real(0.0)) { return; }
+
+    int const ni[4] = {i, i+1, i, i+1};
+    int const nj[4] = {j, j, j+1, j+1};
+
+#pragma unroll
+    for (int n = 0; n < 4; ++n) {
+        Real const tau = rec_arr(i,j,k,mlebndfvlap_eb_flux_tau_comp+n);
+        if (tau <= Real(0.0)) { continue; }
+        int const ii = ni[n];
+        int const jj = nj[n];
+        if (ii < nd_lo_x || ii > nd_hi_x ||
+            jj < nd_lo_y || jj > nd_hi_y ||
+            ii < ndfab_lo_x || ii > ndfab_hi_x ||
+            jj < ndfab_lo_y || jj > ndfab_hi_y)
+        {
+            continue;
+        }
+        if (dmsk_arr(ii,jj,k) != 0) { continue; }
+
+        Real const denom = mlebndfvlap_eb_flux_record_node_measure_2d(
+            ii, jj, k, geom_arr, have_geom,
+            is_rz,
+            rlo, dx, node_vol, nd_lo_x);
+        if (denom > Real(0.0)) {
+            Gpu::Atomic::AddNoRet(&ebinc_arr(ii,jj,k), -(mj0 * tau) / denom);
+        }
+    }
+}
+
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
+Real mlebndfvlap_eb_flux_record_apply_op_2d (
+    int i, int j, int k,
+    Array4<Real const> const& x,
+    Array4<Real const> const& rec_arr,
+    int have_records,
+    Array4<Real const> const& geom_arr, int have_geom,
+    int is_rz, int rz_fvm_integral_mode,
+    Real rlo, Real dx, Real node_vol,
+    int nd_lo_x,
+    int cc_lo_x, int cc_hi_x, int cc_lo_y, int cc_hi_y) noexcept
+{
+    if (!have_records) { return Real(0.0); }
+
+    Real scale = Real(1.0);
+    if (!rz_fvm_integral_mode) {
+        Real const denom = mlebndfvlap_eb_flux_record_node_measure_2d(
+            i, j, k, geom_arr, have_geom,
+            is_rz,
+            rlo, dx, node_vol, nd_lo_x);
+        if (denom <= Real(0.0)) { return Real(0.0); }
+        scale = Real(1.0) / denom;
+    }
+
+    int const ci[4] = {i, i-1, i,   i-1};
+    int const cj[4] = {j, j,   j-1, j-1};
+    int const tn[4] = {0, 1, 2, 3};
+    int const ni[4] = {0, 1, 0, 1};
+    int const nj[4] = {0, 0, 1, 1};
+
+    Real out = Real(0.0);
+#pragma unroll
+    for (int m = 0; m < 4; ++m) {
+        int const ic = ci[m];
+        int const jc = cj[m];
+        if (ic < cc_lo_x || ic > cc_hi_x || jc < cc_lo_y || jc > cc_hi_y) {
+            continue;
+        }
+        Real const active_count = rec_arr(ic,jc,k,mlebndfvlap_eb_flux_active_comp);
+        if (active_count <= Real(0.0)) {
+            continue;
+        }
+        Real const mg = rec_arr(ic,jc,k,mlebndfvlap_eb_flux_mg_comp);
+        Real const tau_i = rec_arr(ic,jc,k,mlebndfvlap_eb_flux_tau_comp+tn[m]);
+        if (mg == Real(0.0) || tau_i <= Real(0.0)) { continue; }
+
+        if (active_count <= Real(1.0)) {
+            out -= scale * mg * tau_i * tau_i * x(i,j,k);
+            continue;
+        }
+
+        Real phi_i = Real(0.0);
+#pragma unroll
+        for (int n = 0; n < 4; ++n) {
+            Real const tau_n = rec_arr(ic,jc,k,mlebndfvlap_eb_flux_tau_comp+n);
+            if (tau_n > Real(0.0)) {
+                phi_i += tau_n * x(ic+ni[n],jc+nj[n],k);
+            }
+        }
+        out -= scale * mg * tau_i * phi_i;
+    }
+    return out;
+}
+
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
+void mlebndfvlap_eb_flux_record_add_gsrb_2d (
+    int i, int j, int k,
+    Array4<Real> const& x,
+    Array4<Real const> const& rec_arr,
+    int have_records,
+    Array4<Real const> const& geom_arr, int have_geom,
+    int is_rz, int rz_fvm_integral_mode,
+    Real rlo, Real dx, Real node_vol,
+    int nd_lo_x,
+    int cc_lo_x, int cc_hi_x, int cc_lo_y, int cc_hi_y,
+    Real& gamma, Real& rho) noexcept
+{
+    if (!have_records) { return; }
+
+    Real scale = Real(1.0);
+    if (!rz_fvm_integral_mode) {
+        Real const denom = mlebndfvlap_eb_flux_record_node_measure_2d(
+            i, j, k, geom_arr, have_geom,
+            is_rz,
+            rlo, dx, node_vol, nd_lo_x);
+        if (denom <= Real(0.0)) { return; }
+        scale = Real(1.0) / denom;
+    }
+
+    int const ci[4] = {i, i-1, i,   i-1};
+    int const cj[4] = {j, j,   j-1, j-1};
+    int const tn[4] = {0, 1, 2, 3};
+    int const ni[4] = {0, 1, 0, 1};
+    int const nj[4] = {0, 0, 1, 1};
+
+#pragma unroll
+    for (int m = 0; m < 4; ++m) {
+        int const ic = ci[m];
+        int const jc = cj[m];
+        if (ic < cc_lo_x || ic > cc_hi_x || jc < cc_lo_y || jc > cc_hi_y) {
+            continue;
+        }
+        Real const active_count = rec_arr(ic,jc,k,mlebndfvlap_eb_flux_active_comp);
+        if (active_count <= Real(0.0)) {
+            continue;
+        }
+        Real const mg = rec_arr(ic,jc,k,mlebndfvlap_eb_flux_mg_comp);
+        Real const tau_i = rec_arr(ic,jc,k,mlebndfvlap_eb_flux_tau_comp+tn[m]);
+        if (mg == Real(0.0) || tau_i <= Real(0.0)) { continue; }
+
+        Real const row = -scale * mg * tau_i;
+        gamma += row * tau_i;
+        if (active_count <= Real(1.0)) {
+            continue;
+        }
+#pragma unroll
+        for (int n = 0; n < 4; ++n) {
+            if (n == tn[m]) { continue; }
+            Real const tau_n = rec_arr(ic,jc,k,mlebndfvlap_eb_flux_tau_comp+n);
+            if (tau_n > Real(0.0)) {
+                rho += row * tau_n * x(ic+ni[n],jc+nj[n],k);
+            }
+        }
+    }
+}
+
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
+bool mlebndfvlap_eb_flux_record_has_operator_2d (
+    int i, int j, int k,
+    Array4<Real const> const& rec_arr,
+    int have_records,
+    int cc_lo_x, int cc_hi_x, int cc_lo_y, int cc_hi_y) noexcept
+{
+    if (!have_records) { return false; }
+
+    int const ci[4] = {i, i-1, i,   i-1};
+    int const cj[4] = {j, j,   j-1, j-1};
+    int const tn[4] = {0, 1, 2, 3};
+
+#pragma unroll
+    for (int m = 0; m < 4; ++m) {
+        int const ic = ci[m];
+        int const jc = cj[m];
+        if (ic < cc_lo_x || ic > cc_hi_x || jc < cc_lo_y || jc > cc_hi_y) {
+            continue;
+        }
+        if (rec_arr(ic,jc,k,mlebndfvlap_eb_flux_active_comp) <= Real(0.0)) {
+            continue;
+        }
+        Real const mg = rec_arr(ic,jc,k,mlebndfvlap_eb_flux_mg_comp);
+        Real const tau_i = rec_arr(ic,jc,k,mlebndfvlap_eb_flux_tau_comp+tn[m]);
+        if (mg != Real(0.0) && tau_i > Real(0.0)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
 void mlebndfvlap_eb_inhom_neu_inject_2d (
     int i, int j, int k,
     Array4<Real> const& ebinc_arr,
@@ -791,10 +1080,9 @@ void mlebndfvlap_eb_inhom_neu_inject_2d (
     Array4<EBCellFlag const> const& flg_arr,
     Array4<int const> const& dmsk_arr,
     Array4<Real const> const& geom_arr, int have_geom,
-    int use_eb_fvm,
-    int is_rz, int rz_fvm_integral_mode, int rz_geom_weighted,
+    int is_rz,
     Real rlo, Real dx, Real dy,
-    Real node_vol, Real inv_node_vol,
+    Real node_vol,
     Real sigma_eb, int len_mode, Real flux_scale, int redist_mode,
     int nd_lo_x, int nd_hi_x, int nd_lo_y, int nd_hi_y,
     int ndfab_lo_x, int ndfab_hi_x, int ndfab_lo_y, int ndfab_hi_y) noexcept
@@ -898,63 +1186,11 @@ void mlebndfvlap_eb_inhom_neu_inject_2d (
         int jj = nj[n];
         if (dmsk_arr(ii,jj,k) != 0) { continue; }
 
-        Real contrib = Real(0.0);
-        if (rz_fvm_integral_mode) {
-            Real denom = Real(0.0);
-            if (have_geom) {
-                Real Vi = geom_arr(ii,jj,k,0);
-                if (Vi > Real(0.0)) {
-                    if (rz_geom_weighted) {
-                        denom = Vi;
-                    } else {
-                        Real vfac;
-                        if (rlo == Real(0.0) && ii == nd_lo_x) {
-                            vfac = Real(0.25)*dx;
-                        } else {
-                            vfac = amrex::max(rlo + Real(ii)*dx, Real(0.25)*dx);
-                        }
-                        denom = Vi * vfac;
-                    }
-                }
-            } else {
-                Real vfac;
-                if (rlo == Real(0.0) && ii == nd_lo_x) {
-                    vfac = Real(0.25)*dx;
-                } else {
-                    vfac = amrex::max(rlo + Real(ii)*dx, Real(0.25)*dx);
-                }
-                denom = node_vol * vfac;
-            }
-            if (denom > Real(0.0)) {
-                contrib = (qtot * w[n]) / denom;
-            }
-        } else if (have_geom) {
-            Real Vi = geom_arr(ii,jj,k,0);
-            if (Vi > Real(0.0)) {
-                if (is_rz) {
-                    Real vfac;
-                    if (rlo == Real(0.0) && ii == nd_lo_x) {
-                        vfac = Real(0.25)*dx;
-                    } else {
-                        vfac = amrex::max(rlo + Real(ii)*dx, Real(0.25)*dx);
-                    }
-                    contrib = (qtot * w[n]) / (Vi * vfac);
-                } else {
-                    contrib = (qtot * w[n]) / Vi;
-                }
-            }
-        } else {
-            Real vfac = Real(1.0);
-            if (is_rz) {
-                if (rlo == Real(0.0) && ii == nd_lo_x) {
-                    vfac = Real(0.25)*dx;
-                } else {
-                    vfac = amrex::max(rlo + Real(ii)*dx, Real(0.25)*dx);
-                }
-            }
-            contrib = (qtot * w[n]) * inv_node_vol / vfac;
-        }
-        if (contrib != Real(0.0)) {
+        Real const denom = mlebndfvlap_eb_flux_record_node_measure_2d(
+            ii, jj, k, geom_arr, have_geom, is_rz,
+            rlo, dx, node_vol, nd_lo_x);
+        if (denom > Real(0.0)) {
+            Real const contrib = (qtot * w[n]) / denom;
             Gpu::Atomic::AddNoRet(&ebinc_arr(ii,jj,k), contrib);
         }
     }

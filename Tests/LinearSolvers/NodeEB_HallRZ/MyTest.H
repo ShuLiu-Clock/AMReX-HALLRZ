@@ -61,6 +61,9 @@ private:
     int do_solve = 0;
     int max_grid_size = 64;
     int max_coarsening_level = 30;
+    int do_semicoarsening = 0;
+    int max_semicoarsening_level = 0;
+    int semicoarsening_direction = -1;
     int verbose = 2;
     int bottom_verbose = 0;
     int hall_verbosity = 2;
@@ -71,9 +74,13 @@ private:
     amrex::Real eb_gn_scale = 1.0;
     int eb_len_mode = 1;
     amrex::Real eb_flux_scale = 1.0;
+    // EB-FVM BC type: 0 = exact Neumann, 1 = exact Dirichlet, 2 = exact Robin.
+    int hall_eb_bc_type = 0;
+    amrex::Real hall_eb_robin_a0 = 1.0;
+    amrex::Real hall_eb_robin_a1 = 0.25;
+    amrex::Real hall_eb_robin_b0 = 1.0;
+    amrex::Real hall_eb_robin_b1 = 0.10;
     int diag_eb_flux_balance = 1;
-    int eb_fvm_rz_metric_mode = 1;
-    int eb_fvm_rz_geom_weighted = 0;
     int hall_diag_coarse = 0;
     int hall_diag_coarse_max_level = 8;
     int hall_use_analytic_coarse_geom = 0;
@@ -110,6 +117,12 @@ private:
     int hall_vary_source = 0;
     amrex::Real hall_source_alpha = 0.02;
     int hall_source_period = 50;
+    int hall_vary_eb_robin = 0;
+    amrex::Real hall_eb_robin_vary_a_amp = 0.10;
+    amrex::Real hall_eb_robin_vary_b_amp = 0.05;
+    int hall_eb_robin_vary_period = 7;
+    int hall_apply_exact_diag = 0;
+    int hall_apply_exact_diag_only = 0;
     int hall_tol_ref_diag = 0;
     amrex::Real hall_ref_tol = 1.e-10;
     amrex::Real align_tol = 1.e-12;
@@ -134,6 +147,10 @@ private:
     amrex::MultiFab robin_b;
     amrex::MultiFab robin_f;
     amrex::MultiFab eb_gn_cc;
+    amrex::MultiFab eb_phi_cc;
+    amrex::MultiFab eb_robin_a_cc;
+    amrex::MultiFab eb_robin_b_cc;
+    amrex::MultiFab eb_robin_f_cc;
     amrex::MultiFab eb_node_geom;
 
     int ilob = -1;
@@ -153,6 +170,7 @@ private:
     void printCoarseDiagnostics () const;
     void initSolverData ();
     void fillProblem ();
+    void fillEBRobinBC (int step);
     void fillEBNodalGeom ();
     void setAnalyticCoarseGeometry (amrex::MLEBNodeFVLaplacian& linop);
     void solveMMS ();
@@ -170,6 +188,20 @@ private:
     [[nodiscard]] amrex::Real horizontalFluidLength (amrex::Real z, amrex::Real ra, amrex::Real rb) const noexcept;
     [[nodiscard]] amrex::Real ebLengthInNode (int seg, Rect const& d) const noexcept;
     [[nodiscard]] amrex::Real ebRZMeasureInNode (int seg, Rect const& d) const noexcept;
+    [[nodiscard]] amrex::Real ebBoundaryCellAverage (int i, int j,
+                                                      int quantity,
+                                                      int step = 0) const noexcept;
+    [[nodiscard]] amrex::Real ebNormalDerivativeCellAverage (int i, int j) const noexcept;
+    [[nodiscard]] amrex::Real ebDirichletCellAverage (int i, int j) const noexcept;
+    [[nodiscard]] amrex::Real ebRobinACellAverage (int i, int j,
+                                                   int step = 0) const noexcept;
+    [[nodiscard]] amrex::Real ebRobinBCellAverage (int i, int j,
+                                                   int step = 0) const noexcept;
+    [[nodiscard]] amrex::Real ebRobinFCellAverage (int i, int j,
+                                                   int step = 0) const noexcept;
+    [[nodiscard]] amrex::Real analyticEBFluxRZIntegral () const noexcept;
+    [[nodiscard]] bool hostOwnerNode (amrex::BoxArray const& ba, int box_index,
+                                      int i, int j) const noexcept;
     [[nodiscard]] bool isPhysicalBoundaryNode (int i, int j) const noexcept;
     [[nodiscard]] bool isEBNode (NodeGeom const& g) const noexcept;
     [[nodiscard]] amrex::Real physicalBoundaryMeasure (int face) const noexcept;
@@ -179,9 +211,12 @@ private:
     [[nodiscard]] amrex::Real dPhiDr (amrex::Real r, amrex::Real z) const noexcept;
     [[nodiscard]] amrex::Real dPhiDz (amrex::Real r, amrex::Real z) const noexcept;
     [[nodiscard]] amrex::Real lapRZ (amrex::Real r, amrex::Real z) const noexcept;
+    [[nodiscard]] amrex::Real ebRobinA (amrex::Real r, amrex::Real z,
+                                        int step = 0) const noexcept;
+    [[nodiscard]] amrex::Real ebRobinB (amrex::Real r, amrex::Real z,
+                                        int step = 0) const noexcept;
     [[nodiscard]] amrex::Real sourceRHS (amrex::Real r, amrex::Real z,
                                          int step = 0) const noexcept;
-    [[nodiscard]] int hallAlignedMaxCoarseningLevel () const noexcept;
     [[nodiscard]] NodeGeom analyticNodeGeom (int nr_l, int nz_l, int i, int j) const noexcept;
     [[nodiscard]] amrex::Vector<std::array<amrex::Real,6> >
         analyticLevelGeometry (int nr_l, int nz_l) const;

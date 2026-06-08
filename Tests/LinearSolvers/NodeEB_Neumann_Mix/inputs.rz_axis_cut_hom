@@ -9,10 +9,6 @@ y_lo = 0.0
 y_hi = 1.0
 
 rz_mode = 1
-eb_fvm_rz_metric_mode = 1
-eb_fvm_rz_geom_weighted = 0
-# Conservative temporary RZ cut-EB MG stop; not a final coarse-operator fix.
-eb_fvm_rz_cut_coarsen_stop_tau = 0.5
 
 eb_line_k = 0.0
 eb_line_b = 0.83

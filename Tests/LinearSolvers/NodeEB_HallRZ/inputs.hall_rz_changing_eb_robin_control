@@ -1,0 +1,54 @@
+# HallRZ AMReX control: fixed geometry, repeated solves with changing EB Robin data.
+# The exact MMS solution is unchanged.  Each repeat changes EB Robin a,b and
+# recomputes f=a*phi_exact+b*dphi/dn_EB, so correctness is checked against the
+# same analytic phi while only EB boundary data changes.
+
+n_cell_r = 70
+n_cell_z = 80
+max_grid_size = 32
+max_coarsening_level = 8
+do_semicoarsening = 1
+max_semicoarsening_level = 8
+semicoarsening_direction = -1
+
+r_lo = 0.0
+r_hi = 0.070
+z_lo = 0.0
+z_hi = 0.080
+
+hall_lob = 0.035
+hall_hib = 0.050
+hall_out = 0.040
+
+hall_print_geometry = 0
+hall_check_eb2 = 0
+hall_align_tol = 1.e-12
+hall_use_analytic_coarse_geom = 1
+hall_diag_coarse = 0
+hall_diag_coarse_max_level = 8
+
+hall_eb_bc_type = 2
+hall_eb_robin_a0 = 1.0
+hall_eb_robin_a1 = 0.25
+hall_eb_robin_b0 = 1.0
+hall_eb_robin_b1 = 0.10
+hall_vary_eb_robin = 1
+hall_eb_robin_vary_a_amp = 0.10
+hall_eb_robin_vary_b_amp = 0.05
+hall_eb_robin_vary_period = 8
+
+hall_repeat_solve = 1
+hall_repeat_count = 8
+
+do_solve = 1
+sigma = 1.0
+eb_gn_scale = 1.0
+eb_len_mode = 1
+eb_flux_scale = 1.0
+diag_eb_flux_balance = 0
+
+verbose = 1
+bottom_verbose = 0
+max_iter = 500
+rel_tol = 1.e-8
+abs_tol = 0.0

@@ -1,5 +1,6 @@
 #include "MyTest.H"
 
+#include <AMReX_Arena.H>
 #include <AMReX_EB2.H>
 #include <AMReX_EB2_IF.H>
 #include <AMReX_Math.H>
@@ -34,7 +35,9 @@ struct MMSParams {
     Real ky = 1.0_rt;
     Real phix = 0.0_rt;
     Real phiy = 0.0_rt;
-} g_mms;
+};
+
+AMREX_GPU_MANAGED MMSParams g_mms;
 
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
 Real dphi_dx_exact (Real x, Real y) noexcept;
@@ -257,8 +260,8 @@ void MyTest::readParameters()
     pp.query("periodic_x", periodic_x);
     pp.query("periodic_y", periodic_y);
     pp.query("rz_mode", rz_mode);
-    pp.query("eb_fvm_rz_metric_mode", eb_fvm_rz_metric_mode);
-    pp.query("eb_fvm_rz_geom_weighted", eb_fvm_rz_geom_weighted);
+    pp.query("eb_fvm_bc_api_smoke", eb_fvm_bc_api_smoke);
+    pp.query("eb_fvm_bc_constant_smoke", eb_fvm_bc_constant_smoke);
     pp.query("verbose", verbose);
     pp.query("bottom_verbose", bottom_verbose);
     pp.query("max_iter", max_iter);
@@ -285,8 +288,6 @@ void MyTest::readParameters()
 
     AMREX_ALWAYS_ASSERT_WITH_MESSAGE(!(rz_mode && periodic_x),
                                      "RZ mode cannot be periodic in r.");
-    AMREX_ALWAYS_ASSERT_WITH_MESSAGE(!(rz_mode && eb_fvm_rz_geom_weighted),
-                                     "NodeEB_Neumann_Mix RZ cut-EB tests currently pass planar geometry.");
 }
 
 void MyTest::initGrids()
@@ -331,7 +332,7 @@ void MyTest::initData()
     robin_b.define(nba, dmap, 2*AMREX_SPACEDIM, 0, MFInfo{}, *factory);
     robin_f.define(nba, dmap, 2*AMREX_SPACEDIM, 0, MFInfo{}, *factory);
     eb_gn_cc.define(grids, dmap, 1, 0, MFInfo{}, *factory);
-    eb_node_geom.define(nba, dmap, 6, 1);
+    eb_node_geom.define(nba, dmap, 6, 1, MFInfo().SetArena(The_Managed_Arena()));
 
     phi.setVal(0.0_rt);
     rhs.setVal(0.0_rt);
@@ -364,6 +365,23 @@ void MyTest::fillProblem()
     auto dx = geom.CellSizeArray();
     auto plo = geom.ProbLoArray();
     Box nd_domain = surroundingNodes(geom.Domain());
+    Real const sigma_loc = sigma;
+    Real const eb_gn_scale_loc = eb_gn_scale;
+    int const rz_mode_loc = rz_mode;
+    int const periodic_x_loc = periodic_x;
+    int const periodic_y_loc = periodic_y;
+    Real const robin_a_xlo_loc = robin_a_xlo;
+    Real const robin_b_xlo_loc = robin_b_xlo;
+    Real const robin_f_scale_xlo_loc = robin_f_scale_xlo;
+    Real const robin_a_xhi_loc = robin_a_xhi;
+    Real const robin_b_xhi_loc = robin_b_xhi;
+    Real const robin_f_scale_xhi_loc = robin_f_scale_xhi;
+    Real const robin_a_ylo_loc = robin_a_ylo;
+    Real const robin_b_ylo_loc = robin_b_ylo;
+    Real const robin_f_scale_ylo_loc = robin_f_scale_ylo;
+    Real const robin_a_yhi_loc = robin_a_yhi;
+    Real const robin_b_yhi_loc = robin_b_yhi;
+    Real const robin_f_scale_yhi_loc = robin_f_scale_yhi;
 
     neumann_bc.setVal(0.0_rt);
     robin_a.setVal(0.0_rt);
@@ -378,7 +396,7 @@ void MyTest::fillProblem()
         ParallelFor(bx, [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept {
             Real x = plo[0] + Real(i)*dx[0];
             Real y = plo[1] + Real(j)*dx[1];
-            r(i,j,k) = sigma * (rz_mode ? lap_rz_exact(x,y) : lap_exact(x,y));
+            r(i,j,k) = sigma_loc * (rz_mode_loc ? lap_rz_exact(x,y) : lap_exact(x,y));
         });
     }
 
@@ -395,40 +413,47 @@ void MyTest::fillProblem()
             Real dpy = dphi_dy_exact(x,y);
             Real ph  = phi_exact(x,y);
 
-            if (!periodic_x && i == nd_domain.smallEnd(0)) {
+            // MLNodeLinOp physical face data use positive coordinate
+            // derivatives on both low and high faces.  Do not flip signs on
+            // low faces here unless converting from an outward-normal model.
+            if (!periodic_x_loc && i == nd_domain.smallEnd(0)) {
                 if (ft0 == 1) {
                     n(i,j,k,0) = dpx; // x-lo, +x direction
                 } else if (ft0 == 2) {
-                    ra(i,j,k,0) = robin_a_xlo;
-                    rb(i,j,k,0) = robin_b_xlo;
-                    rf(i,j,k,0) = robin_f_scale_xlo*(robin_a_xlo*ph + robin_b_xlo*dpx);
+                    ra(i,j,k,0) = robin_a_xlo_loc;
+                    rb(i,j,k,0) = robin_b_xlo_loc;
+                    rf(i,j,k,0) = robin_f_scale_xlo_loc
+                        *(robin_a_xlo_loc*ph + robin_b_xlo_loc*dpx);
                 }
             }
-            if (!periodic_x && i == nd_domain.bigEnd(0)) {
+            if (!periodic_x_loc && i == nd_domain.bigEnd(0)) {
                 if (ft1 == 1) {
                     n(i,j,k,1) = dpx; // x-hi, +x direction
                 } else if (ft1 == 2) {
-                    ra(i,j,k,1) = robin_a_xhi;
-                    rb(i,j,k,1) = robin_b_xhi;
-                    rf(i,j,k,1) = robin_f_scale_xhi*(robin_a_xhi*ph + robin_b_xhi*dpx);
+                    ra(i,j,k,1) = robin_a_xhi_loc;
+                    rb(i,j,k,1) = robin_b_xhi_loc;
+                    rf(i,j,k,1) = robin_f_scale_xhi_loc
+                        *(robin_a_xhi_loc*ph + robin_b_xhi_loc*dpx);
                 }
             }
-            if (!periodic_y && j == nd_domain.smallEnd(1)) {
+            if (!periodic_y_loc && j == nd_domain.smallEnd(1)) {
                 if (ft2 == 1) {
                     n(i,j,k,2) = dpy; // y-lo, +y direction
                 } else if (ft2 == 2) {
-                    ra(i,j,k,2) = robin_a_ylo;
-                    rb(i,j,k,2) = robin_b_ylo;
-                    rf(i,j,k,2) = robin_f_scale_ylo*(robin_a_ylo*ph + robin_b_ylo*dpy);
+                    ra(i,j,k,2) = robin_a_ylo_loc;
+                    rb(i,j,k,2) = robin_b_ylo_loc;
+                    rf(i,j,k,2) = robin_f_scale_ylo_loc
+                        *(robin_a_ylo_loc*ph + robin_b_ylo_loc*dpy);
                 }
             }
-            if (!periodic_y && j == nd_domain.bigEnd(1)) {
+            if (!periodic_y_loc && j == nd_domain.bigEnd(1)) {
                 if (ft3 == 1) {
                     n(i,j,k,3) = dpy; // y-hi, +y direction
                 } else if (ft3 == 2) {
-                    ra(i,j,k,3) = robin_a_yhi;
-                    rb(i,j,k,3) = robin_b_yhi;
-                    rf(i,j,k,3) = robin_f_scale_yhi*(robin_a_yhi*ph + robin_b_yhi*dpy);
+                    ra(i,j,k,3) = robin_a_yhi_loc;
+                    rb(i,j,k,3) = robin_b_yhi_loc;
+                    rf(i,j,k,3) = robin_f_scale_yhi_loc
+                        *(robin_a_yhi_loc*ph + robin_b_yhi_loc*dpy);
                 }
             }
         });
@@ -453,7 +478,7 @@ void MyTest::fillProblem()
             Real yb = plo[1] + (Real(j)+Real(0.5)+cen(i,j,k,1))*dx[1];
             Real gx = dphi_dx_exact(xb, yb);
             Real gy = dphi_dy_exact(xb, yb);
-            gn(i,j,k,0) = eb_gn_scale * (gx*nrm(i,j,k,0) + gy*nrm(i,j,k,1));
+            gn(i,j,k,0) = eb_gn_scale_loc * (gx*nrm(i,j,k,0) + gy*nrm(i,j,k,1));
         });
     }
 }
@@ -503,36 +528,8 @@ void MyTest::fillEBNodalGeom()
     auto plo = geom.ProbLoArray();
     Box nd_domain = surroundingNodes(geom.Domain());
 
-    auto const& levset = factory->getLevelSet();
     int ilo = nd_domain.smallEnd(0), ihi = nd_domain.bigEnd(0);
     int jlo = nd_domain.smallEnd(1), jhi = nd_domain.bigEnd(1);
-
-    // Robust global side detection for the analytic line level-set:
-    // choose sign flip that best matches EB level-set fluid mask.
-    Long match_pos_local = 0;
-    Long match_neg_local = 0;
-    for (MFIter mfi(levset); mfi.isValid(); ++mfi) {
-        Box const& bx = mfi.validbox();
-        auto const& ls = levset.const_array(mfi);
-        auto lo = lbound(bx);
-        auto hi = ubound(bx);
-        for (int j = lo.y; j <= hi.y; ++j) {
-            for (int i = lo.x; i <= hi.x; ++i) {
-                Real x = plo[0] + Real(i)*dx[0];
-                Real y = plo[1] + Real(j)*dx[1];
-                bool fluid_ls = (ls(i,j,0) <= Real(0.0));
-                bool fluid_pos = (y - eb_line_k*x - eb_line_b <= Real(0.0)); // sgn=+1
-                bool fluid_neg = !fluid_pos;                                  // sgn=-1
-                if (fluid_ls == fluid_pos) { ++match_pos_local; }
-                if (fluid_ls == fluid_neg) { ++match_neg_local; }
-            }
-        }
-    }
-    Long match_pos = match_pos_local;
-    Long match_neg = match_neg_local;
-    ParallelDescriptor::ReduceLongSum(match_pos);
-    ParallelDescriptor::ReduceLongSum(match_neg);
-    int sgn = (match_pos >= match_neg) ? 1 : -1;
 
     for (MFIter mfi(eb_node_geom); mfi.isValid(); ++mfi) {
         Box const& bx = mfi.validbox();
@@ -542,26 +539,29 @@ void MyTest::fillEBNodalGeom()
 
         for (int j = lo.y; j <= hi.y; ++j) {
             for (int i = lo.x; i <= hi.x; ++i) {
-                auto const& ls = levset.const_array(mfi);
-                if (ls(i,j,0) > Real(0.0)) {
+                Real xi = plo[0] + Real(i)*dx[0];
+                Real yj = plo[1] + Real(j)*dx[1];
+                if (yj - eb_line_k*xi - eb_line_b > Real(0.0)) {
                     for (int n = 0; n < 6; ++n) { g(i,j,0,n) = Real(0.0); }
                     continue;
                 }
 
-                Real xi = plo[0] + Real(i)*dx[0];
-                Real yj = plo[1] + Real(j)*dx[1];
                 Real xlo = (i == ilo) ? xi : (xi - 0.5_rt*dx[0]);
                 Real xhi = (i == ihi) ? xi : (xi + 0.5_rt*dx[0]);
                 Real ylo = (j == jlo) ? yj : (yj - 0.5_rt*dx[1]);
                 Real yhi = (j == jhi) ? yj : (yj + 0.5_rt*dx[1]);
 
-                Real a = -Real(sgn) * eb_line_k;
-                Real b =  Real(sgn);
-                Real c = -Real(sgn) * eb_line_b;
+                Real a = -eb_line_k;
+                Real b =  Real(1.0);
+                Real c = -eb_line_b;
 
                 std::vector<P2> poly{{P2{xlo,ylo}, P2{xhi,ylo}, P2{xhi,yhi}, P2{xlo,yhi}}};
                 auto cpoly = clip_poly(poly, a, b, c);
                 Real V = poly_area(cpoly);
+                if (V <= Real(0.0)) {
+                    for (int n = 0; n < 6; ++n) { g(i,j,0,n) = Real(0.0); }
+                    continue;
+                }
 
                 P2 q0{}, q1{};
                 Real Axm = 0.0_rt, Axp = 0.0_rt, Aym = 0.0_rt, Ayp = 0.0_rt;
@@ -662,12 +662,248 @@ void MyTest::solve()
     linop.setRZ(rz_mode != 0);
     linop.setLevelBC(0, &neumann_bc, &robin_a, &robin_b, &robin_f);
     linop.setEBFVMForce(true);
-    linop.setEBFVMRZMetricMode(eb_fvm_rz_metric_mode);
-    linop.setEBFVMRZGeomWeighted(eb_fvm_rz_geom_weighted != 0);
     linop.setEBInhomogNeumann(0, eb_gn_cc);
     linop.setEBInhomogNeumannLengthMode(eb_len_mode);
     linop.setEBInhomogNeumannFluxScale(eb_flux_scale);
     linop.setEBNodalGeometry(0, 0, eb_node_geom);
+
+    if (eb_fvm_bc_api_smoke) {
+        MLEBNodeFVLaplacian api_linop(pgeom, pgrids, pdmap, info, pfac);
+        api_linop.setDomainBC(lobc, hibc);
+        api_linop.setSigma({AMREX_D_DECL(sigma,sigma,1.0_rt)});
+        api_linop.setRZ(rz_mode != 0);
+        api_linop.setLevelBC(0, &neumann_bc, &robin_a, &robin_b, &robin_f);
+        api_linop.setEBFVMForce(true);
+        api_linop.setEBNodalGeometry(0, 0, eb_node_geom);
+
+        MultiFab eb_a_cc(grids, dmap, 1, 0, MFInfo{}, *factory);
+        MultiFab eb_b_cc(grids, dmap, 1, 0, MFInfo{}, *factory);
+        MultiFab eb_f_cc(grids, dmap, 1, 0, MFInfo{}, *factory);
+        eb_a_cc.setVal(Real(0.25));
+        eb_b_cc.setVal(Real(1.0));
+        eb_f_cc.setVal(Real(0.0));
+
+        AMREX_ALWAYS_ASSERT(!api_linop.hasEBFVMBC());
+        api_linop.setEBInhomogNeumann(0, eb_gn_cc);
+        AMREX_ALWAYS_ASSERT(api_linop.hasEBFVMBC());
+        AMREX_ALWAYS_ASSERT(api_linop.hasEBInhomogNeumann());
+        api_linop.clearEBFVMBC(0);
+        AMREX_ALWAYS_ASSERT(!api_linop.hasEBFVMBC());
+        AMREX_ALWAYS_ASSERT(!api_linop.hasEBInhomogNeumann());
+
+        api_linop.setEBFVMRobin(0, eb_a_cc, eb_b_cc, eb_f_cc);
+        AMREX_ALWAYS_ASSERT(api_linop.hasEBFVMBC());
+        AMREX_ALWAYS_ASSERT(!api_linop.hasEBInhomogNeumann());
+        api_linop.prepareForSolve();
+        AMREX_ALWAYS_ASSERT(api_linop.hasEBFVMBC());
+        api_linop.clearEBFVMBC(0);
+        AMREX_ALWAYS_ASSERT(!api_linop.hasEBFVMBC());
+
+        api_linop.setEBFVMDirichlet(0, eb_f_cc);
+        AMREX_ALWAYS_ASSERT(api_linop.hasEBFVMBC());
+        AMREX_ALWAYS_ASSERT(!api_linop.hasEBInhomogNeumann());
+        api_linop.clearEBFVMBC(0);
+        AMREX_ALWAYS_ASSERT(!api_linop.hasEBFVMBC());
+        Print() << "eb_fvm_bc_api_smoke: passed\n";
+    }
+
+    if (eb_fvm_bc_constant_smoke) {
+        MultiFab const_phi(phi.boxArray(), phi.DistributionMap(), 1, 1, MFInfo{}, *factory);
+        MultiFab base_apply(phi.boxArray(), phi.DistributionMap(), 1, 0, MFInfo{}, *factory);
+        MultiFab base_rhs(phi.boxArray(), phi.DistributionMap(), 1, 0, MFInfo{}, *factory);
+        MultiFab test_apply(phi.boxArray(), phi.DistributionMap(), 1, 0, MFInfo{}, *factory);
+        MultiFab test_rhs(phi.boxArray(), phi.DistributionMap(), 1, 0, MFInfo{}, *factory);
+        MultiFab diff_rhs(phi.boxArray(), phi.DistributionMap(), 1, 0, MFInfo{}, *factory);
+        MultiFab diff_res(phi.boxArray(), phi.DistributionMap(), 1, 0, MFInfo{}, *factory);
+        MultiFab eb_a_cc(grids, dmap, 1, 0, MFInfo{}, *factory);
+        MultiFab eb_b_cc(grids, dmap, 1, 0, MFInfo{}, *factory);
+        MultiFab eb_f_cc(grids, dmap, 1, 0, MFInfo{}, *factory);
+        MultiFab const_neumann_bc(neumann_bc.boxArray(), neumann_bc.DistributionMap(),
+                                  neumann_bc.nComp(), 0, MFInfo{}, *factory);
+        MultiFab const_robin_a(robin_a.boxArray(), robin_a.DistributionMap(),
+                               robin_a.nComp(), 0, MFInfo{}, *factory);
+        MultiFab const_robin_b(robin_b.boxArray(), robin_b.DistributionMap(),
+                               robin_b.nComp(), 0, MFInfo{}, *factory);
+        MultiFab const_robin_f(robin_f.boxArray(), robin_f.DistributionMap(),
+                               robin_f.nComp(), 0, MFInfo{}, *factory);
+        MultiFab smoke_sol(phi.boxArray(), phi.DistributionMap(), 1, 1, MFInfo{}, *factory);
+        MultiFab smoke_rhs(phi.boxArray(), phi.DistributionMap(), 1, 0, MFInfo{}, *factory);
+        MultiFab smoke_err(phi.boxArray(), phi.DistributionMap(), 1, 0, MFInfo{}, *factory);
+
+        Real constexpr cphi = Real(2.75);
+        Real constexpr robin_a_const = Real(0.75);
+        Real constexpr robin_b_const = Real(1.25);
+        const_phi.setVal(cphi);
+        const_phi.FillBoundary(geom.periodicity());
+        eb_a_cc.setVal(robin_a_const);
+        eb_b_cc.setVal(robin_b_const);
+        eb_f_cc.setVal(robin_a_const * cphi);
+        const_neumann_bc.setVal(Real(0.0));
+        const_robin_a.setVal(Real(1.0));
+        const_robin_b.setVal(Real(1.0));
+        const_robin_f.setVal(cphi);
+
+        auto configure_linop = [&] (MLEBNodeFVLaplacian& op) {
+            op.setDomainBC(lobc, hibc);
+            op.setSigma({AMREX_D_DECL(sigma,sigma,1.0_rt)});
+            op.setRZ(rz_mode != 0);
+            op.setLevelBC(0, &const_neumann_bc, &const_robin_a,
+                          &const_robin_b, &const_robin_f);
+            op.setEBFVMForce(true);
+            op.setEBInhomogNeumannLengthMode(eb_len_mode);
+            op.setEBInhomogNeumannFluxScale(eb_flux_scale);
+            op.setEBNodalGeometry(0, 0, eb_node_geom);
+        };
+
+        auto impose_constant_domain_dirichlet = [&] (MultiFab& mf) {
+            Box const nd_domain = surroundingNodes(geom.Domain());
+            for (MFIter mfi(mf); mfi.isValid(); ++mfi) {
+                Box const& bx = mfi.validbox();
+                auto const& ma = mf.array(mfi);
+                for (int idim = 0; idim < AMREX_SPACEDIM; ++idim) {
+                    if (lobc[idim] == LinOpBCType::Dirichlet) {
+                        int const idx = nd_domain.smallEnd(idim);
+                        if (idx >= bx.smallEnd(idim) && idx <= bx.bigEnd(idim)) {
+                            Box bface = bx;
+                            bface.setSmall(idim, idx);
+                            bface.setBig(idim, idx);
+                            ParallelFor(bface, [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept {
+                                ma(i,j,k) = cphi;
+                            });
+                        }
+                    }
+                    if (hibc[idim] == LinOpBCType::Dirichlet) {
+                        int const idx = nd_domain.bigEnd(idim);
+                        if (idx >= bx.smallEnd(idim) && idx <= bx.bigEnd(idim)) {
+                            Box bface = bx;
+                            bface.setSmall(idim, idx);
+                            bface.setBig(idim, idx);
+                            ParallelFor(bface, [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept {
+                                ma(i,j,k) = cphi;
+                            });
+                        }
+                    }
+                }
+            }
+            mf.FillBoundary(geom.periodicity());
+        };
+
+        auto eval_terms = [&] (MLEBNodeFVLaplacian& op, MultiFab& aphi, MultiFab& brhs) {
+            aphi.setVal(Real(0.0));
+            brhs.setVal(Real(0.0));
+            op.prepareForSolve();
+            op.apply(0, 0, aphi, const_phi,
+                     MLLinOpT<MultiFab>::BCMode::Inhomogeneous,
+                     MLLinOpT<MultiFab>::StateMode::Solution);
+            op.diagnosticApplyInhomogNeumannTerm(0, brhs);
+            bool const rhs_scaled = op.scaleRHS(0, &brhs);
+            ignore_unused(rhs_scaled);
+        };
+
+        auto compute_constant_bc_diff = [&] (int bc_type) -> std::array<Real,2> {
+            MLEBNodeFVLaplacian base_linop(pgeom, pgrids, pdmap, info, pfac);
+            configure_linop(base_linop);
+            eval_terms(base_linop, base_apply, base_rhs);
+
+            MLEBNodeFVLaplacian test_linop(pgeom, pgrids, pdmap, info, pfac);
+            configure_linop(test_linop);
+            if (bc_type == 0) {
+                eb_f_cc.setVal(cphi);
+                test_linop.setEBFVMDirichlet(0, eb_f_cc);
+            } else {
+                eb_a_cc.setVal(robin_a_const);
+                eb_b_cc.setVal(robin_b_const);
+                eb_f_cc.setVal(robin_a_const * cphi);
+                test_linop.setEBFVMRobin(0, eb_a_cc, eb_b_cc, eb_f_cc);
+            }
+            eval_terms(test_linop, test_apply, test_rhs);
+
+            MultiFab::Copy(diff_res, test_apply, 0, 0, 1, 0);
+            MultiFab::Subtract(diff_res, base_apply, 0, 0, 1, 0);
+            MultiFab::Copy(diff_rhs, test_rhs, 0, 0, 1, 0);
+            MultiFab::Subtract(diff_rhs, base_rhs, 0, 0, 1, 0);
+            Real const rhs_linf = diff_rhs.norm0(0);
+            MultiFab::Subtract(diff_res, diff_rhs, 0, 0, 1, 0);
+            Real const residual_linf = diff_res.norm0(0);
+            return {residual_linf, rhs_linf};
+        };
+
+        auto solve_constant_bc = [&] (int bc_type) -> std::array<Real,2> {
+            MLEBNodeFVLaplacian solve_linop(pgeom, pgrids, pdmap, info, pfac);
+            configure_linop(solve_linop);
+            if (bc_type == 0) {
+                eb_f_cc.setVal(cphi);
+                solve_linop.setEBFVMDirichlet(0, eb_f_cc);
+            } else {
+                eb_a_cc.setVal(robin_a_const);
+                eb_b_cc.setVal(robin_b_const);
+                eb_f_cc.setVal(robin_a_const * cphi);
+                solve_linop.setEBFVMRobin(0, eb_a_cc, eb_b_cc, eb_f_cc);
+            }
+
+            smoke_sol.setVal(Real(0.0));
+            impose_constant_domain_dirichlet(smoke_sol);
+            smoke_rhs.setVal(Real(0.0));
+
+            MLMG solve_mlmg(solve_linop);
+            solve_mlmg.setVerbose(0);
+            solve_mlmg.setBottomVerbose(0);
+            solve_mlmg.setMaxIter(max_iter);
+            Vector<MultiFab*> psol{&smoke_sol};
+            Vector<MultiFab const*> prhs{&smoke_rhs};
+            Real const resid = solve_mlmg.solve(psol, prhs, Real(1.0e-12), Real(0.0));
+
+            MultiFab::Copy(smoke_err, smoke_sol, 0, 0, 1, 0);
+            auto owner = OwnerMask(smoke_err, geom.periodicity());
+            auto const& levset = factory->getLevelSet();
+            for (MFIter mfi(smoke_err); mfi.isValid(); ++mfi) {
+                Box const& bx = mfi.validbox();
+                auto const& ea = smoke_err.array(mfi);
+                auto const& oa = owner->const_array(mfi);
+                auto const& ls = levset.const_array(mfi);
+                ParallelFor(bx, [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept {
+                    if (oa(i,j,k) == 0 || ls(i,j,k) > Real(0.0)) {
+                        ea(i,j,k) = Real(0.0);
+                    } else {
+                        ea(i,j,k) -= cphi;
+                    }
+                });
+            }
+            return {resid, smoke_err.norm0(0)};
+        };
+
+        auto const dirichlet_linf = compute_constant_bc_diff(0);
+        auto const robin_linf = compute_constant_bc_diff(1);
+        auto const dirichlet_solve = solve_constant_bc(0);
+        auto const robin_solve = solve_constant_bc(1);
+        Real const smoke_tol = Real(1.0e-8);
+        bool const check_apply_residual = true;
+        Print() << "eb_fvm_bc_constant_smoke: dirichlet(apply_residual=" << dirichlet_linf[0]
+                << ", rhs_delta=" << dirichlet_linf[1]
+                << ", solve_resid=" << dirichlet_solve[0]
+                << ", solve_err=" << dirichlet_solve[1]
+                << "), robin(apply_residual=" << robin_linf[0]
+                << ", rhs_delta=" << robin_linf[1]
+                << ", solve_resid=" << robin_solve[0]
+                << ", solve_err=" << robin_solve[1]
+                << ")"
+                << ", apply_check=" << static_cast<int>(check_apply_residual)
+                << ", tol=" << smoke_tol << "\n";
+        if (check_apply_residual) {
+            AMREX_ALWAYS_ASSERT_WITH_MESSAGE(dirichlet_linf[0] <= smoke_tol,
+                                             "EB-FVM Dirichlet constant apply smoke failed");
+            AMREX_ALWAYS_ASSERT_WITH_MESSAGE(robin_linf[0] <= smoke_tol,
+                                             "EB-FVM Robin constant apply smoke failed");
+        }
+        AMREX_ALWAYS_ASSERT_WITH_MESSAGE(dirichlet_linf[1] > smoke_tol,
+                                         "EB-FVM Dirichlet constant smoke did not build an EB RHS record");
+        AMREX_ALWAYS_ASSERT_WITH_MESSAGE(robin_linf[1] > smoke_tol,
+                                         "EB-FVM Robin constant smoke did not build an EB RHS record");
+        AMREX_ALWAYS_ASSERT_WITH_MESSAGE(dirichlet_solve[1] <= smoke_tol,
+                                         "EB-FVM Dirichlet constant solve smoke failed");
+        AMREX_ALWAYS_ASSERT_WITH_MESSAGE(robin_solve[1] <= smoke_tol,
+                                         "EB-FVM Robin constant solve smoke failed");
+    }
 
     MLMG mlmg(linop);
     mlmg.setVerbose(verbose);
@@ -692,8 +928,6 @@ void MyTest::solve()
             << ", diag_only=" << diag_only
             << ", periodic=(" << periodic_x << "," << periodic_y << ")"
             << ", rz_mode=" << rz_mode
-            << ", rz_metric_mode=" << eb_fvm_rz_metric_mode
-            << ", rz_geom_weighted=" << eb_fvm_rz_geom_weighted
             << ", eb_line=(" << eb_line_k << "," << eb_line_b << ")\n";
 
     if (diag_eb_flux_balance && !periodic_x && !periodic_y) {
@@ -701,52 +935,54 @@ void MyTest::solve()
         auto const plo_diag = geom.ProbLoArray();
         Box const nd_domain_diag = surroundingNodes(geom.Domain());
         int const ilo_diag = nd_domain_diag.smallEnd(0);
-        auto const& flags = factory->getMultiEBCellFlagFab();
-        auto const& bnorm = factory->getBndryNormal();
-        auto const& bcent = factory->getBndryCent();
-        auto const& barea = factory->getBndryArea();
-        auto const& levset = factory->getLevelSet();
         Real q_total_raw = 0.0_rt;
         Real aeb_total = 0.0_rt;
         for (MFIter mfi(eb_gn_cc); mfi.isValid(); ++mfi) {
-            if (!barea.ok(mfi) || !bnorm.ok(mfi) || !bcent.ok(mfi)) { continue; }
             Box const& bx = mfi.validbox();
-            auto const& gn = eb_gn_cc.const_array(mfi);
-            auto const& ba = barea.const_array(mfi);
-            auto const& bn = bnorm.const_array(mfi);
-            auto const& bc = bcent.const_array(mfi);
-            auto const& flg = flags.const_array(mfi);
             auto lo = lbound(bx);
             auto hi = ubound(bx);
+            Real const nrm_inv = Real(1.0) / std::sqrt(Real(1.0) + eb_line_k*eb_line_k);
+            Real const nx = -eb_line_k * nrm_inv;
+            Real const ny = nrm_inv;
+            Real const a = -eb_line_k;
+            Real const b = Real(1.0);
+            Real const c = -eb_line_b;
             for (int j = lo.y; j <= hi.y; ++j) {
                 for (int i = lo.x; i <= hi.x; ++i) {
-                    if (!flg(i,j,0).isSingleValued()) { continue; }
-                    Real area = ba(i,j,0);
-                    if (area <= 0.0_rt) { continue; }
-                    Real len_scale = 1.0_rt;
-                    if (eb_len_mode == 0) {
-                        len_scale = 0.5_rt*(dxc[0]+dxc[1]);
-                    } else if (eb_len_mode == 1) {
-                        len_scale = std::hypot(dxc[0]*bn(i,j,0,1), dxc[1]*bn(i,j,0,0));
+                    Real const xlo_cell = plo_diag[0] + Real(i) * dxc[0];
+                    Real const xhi_cell = xlo_cell + dxc[0];
+                    Real const ylo_cell = plo_diag[1] + Real(j) * dxc[1];
+                    Real const yhi_cell = ylo_cell + dxc[1];
+                    std::vector<P2> ip;
+                    line_rect_intersections(a, b, c, xlo_cell, xhi_cell, ylo_cell, yhi_cell, ip);
+                    if (ip.size() < 2) { continue; }
+                    P2 p0 = ip[0], p1 = ip[1];
+                    Real dmax = Real(0.0);
+                    for (int ii = 0; ii < static_cast<int>(ip.size()); ++ii) {
+                        for (int jj = ii+1; jj < static_cast<int>(ip.size()); ++jj) {
+                            Real const dxp = ip[ii].x - ip[jj].x;
+                            Real const dyp = ip[ii].y - ip[jj].y;
+                            Real const d2 = dxp*dxp + dyp*dyp;
+                            if (d2 > dmax) { dmax = d2; p0 = ip[ii]; p1 = ip[jj]; }
+                        }
                     }
-                    aeb_total += area * len_scale;
-                    Real q = -sigma * gn(i,j,0) * area * len_scale * eb_flux_scale;
-                    if (rz_mode && eb_fvm_rz_metric_mode != 0) {
-                        Real fx = amrex::max(Real(0.0), amrex::min(Real(1.0), Real(0.5)+bc(i,j,0,0)));
-                        Real fy = amrex::max(Real(0.0), amrex::min(Real(1.0), Real(0.5)+bc(i,j,0,1)));
-                        Real tx = -bn(i,j,0,1);
-                        Real ty =  bn(i,j,0,0);
-                        Real half_len = Real(0.5) * area * len_scale;
+                    Real const seg_len = std::sqrt(dmax);
+                    if (seg_len <= Real(0.0)) { continue; }
+
+                    Real const xc = Real(0.5) * (p0.x + p1.x);
+                    Real const yc = Real(0.5) * (p0.y + p1.y);
+                    Real const gn = eb_gn_scale * (dphi_dx_exact(xc, yc)*nx + dphi_dy_exact(xc, yc)*ny);
+                    aeb_total += seg_len;
+                    Real q = -sigma * gn * seg_len * eb_flux_scale;
+                    if (rz_mode) {
+                        Real const tx = (p1.x - p0.x) / seg_len;
+                        Real const half_len = Real(0.5) * seg_len;
                         Real const gauss_absc = Real(0.57735026918962576451);
                         Real r_avg = Real(0.0);
                         for (int iq = 0; iq < 2; ++iq) {
                             Real sign = (iq == 0) ? Real(-1.0) : Real(1.0);
-                            Real fxq = fx + sign * half_len * gauss_absc * tx / dxc[0];
-                            Real fyq = fy + sign * half_len * gauss_absc * ty / dxc[1];
-                            amrex::ignore_unused(fyq);
-                            fxq = amrex::max(Real(0.0), amrex::min(Real(1.0), fxq));
-                            Real rq = amrex::max(plo_diag[0] + (Real(i) + fxq) * dxc[0],
-                                                  Real(0.25) * dxc[0]);
+                            Real const xq = xc + sign * half_len * gauss_absc * tx;
+                            Real rq = amrex::max(xq, Real(0.25) * dxc[0]);
                             r_avg += Real(0.5) * rq;
                         }
                         q *= r_avg;
@@ -758,25 +994,26 @@ void MyTest::solve()
         ParallelDescriptor::ReduceRealSum(q_total_raw);
         ParallelDescriptor::ReduceRealSum(aeb_total);
 
-        MultiFab rhs_all(rhs.boxArray(), rhs.DistributionMap(), 1, 0);
+        MultiFab rhs_all(rhs.boxArray(), rhs.DistributionMap(), 1, 0,
+                         MFInfo().SetArena(The_Managed_Arena()));
         rhs_all.setVal(0.0_rt);
         linop.diagnosticApplyInhomogNeumannTerm(0, rhs_all);
 
-        MultiFab rhs_dom(rhs.boxArray(), rhs.DistributionMap(), 1, 0);
+        MultiFab rhs_dom(rhs.boxArray(), rhs.DistributionMap(), 1, 0,
+                         MFInfo().SetArena(The_Managed_Arena()));
         rhs_dom.setVal(0.0_rt);
         linop.clearEBInhomogNeumann(0);
         linop.diagnosticApplyInhomogNeumannTerm(0, rhs_dom);
         linop.setEBInhomogNeumann(0, eb_gn_cc);
 
-        MultiFab rhs_eb(rhs.boxArray(), rhs.DistributionMap(), 1, 0);
+        MultiFab rhs_eb(rhs.boxArray(), rhs.DistributionMap(), 1, 0,
+                        MFInfo().SetArena(The_Managed_Arena()));
         MultiFab::Copy(rhs_eb, rhs_all, 0, 0, 1, 0);
         MultiFab::Subtract(rhs_eb, rhs_dom, 0, 0, 1, 0);
 
-        MultiFab geom_on_rhs(rhs.boxArray(), rhs.DistributionMap(), 6, 0);
+        MultiFab geom_on_rhs(rhs.boxArray(), rhs.DistributionMap(), 6, 0,
+                             MFInfo().SetArena(The_Managed_Arena()));
         geom_on_rhs.ParallelCopy(eb_node_geom, 0, 0, 6);
-        MultiFab levset_on_rhs(rhs.boxArray(), rhs.DistributionMap(), 1, 0);
-        levset_on_rhs.ParallelCopy(levset, 0, 0, 1);
-        auto owner_on_rhs = OwnerMask(rhs_eb, geom.periodicity());
 
         Real q_added = 0.0_rt;
         Real sum_vrz_eb_targets = 0.0_rt;
@@ -784,19 +1021,19 @@ void MyTest::solve()
             Box const& bx = mfi.validbox();
             auto const& ra = rhs_eb.const_array(mfi);
             auto const& ga = geom_on_rhs.const_array(mfi);
-            auto const& ls = levset_on_rhs.const_array(mfi);
-            auto const& ow = owner_on_rhs->const_array(mfi);
             auto lo = lbound(bx);
             auto hi = ubound(bx);
             for (int j = lo.y; j <= hi.y; ++j) {
                 for (int i = lo.x; i <= hi.x; ++i) {
                     Real V = ga(i,j,0,0);
-                    if (ow(i,j,0) == 0 || V <= 0.0_rt || ls(i,j,0) > 0.0_rt ||
+                    Real const xnode = plo_diag[0] + Real(i) * dxc[0];
+                    Real const ynode = plo_diag[1] + Real(j) * dxc[1];
+                    if (V <= 0.0_rt || ynode - eb_line_k*xnode - eb_line_b > Real(0.0) ||
                         ra(i,j,0) == 0.0_rt) {
                         continue;
                     }
                     Real Veff = V;
-                    if (rz_mode && eb_fvm_rz_metric_mode != 0) {
+                    if (rz_mode) {
                         Real rnode = plo_diag[0] + Real(i) * dxc[0];
                         Real rcv = (plo_diag[0] == Real(0.0) && i == ilo_diag)
                             ? Real(0.25) * dxc[0]
@@ -811,9 +1048,7 @@ void MyTest::solve()
         ParallelDescriptor::ReduceRealSum(q_added);
         ParallelDescriptor::ReduceRealSum(sum_vrz_eb_targets);
         Real eps_q_raw = std::abs(q_total_raw-q_added) / amrex::max(1.e-50_rt, std::abs(q_total_raw));
-        Print() << "diag_eb_flux_balance: rz_metric_mode=" << eb_fvm_rz_metric_mode
-                << ", rz_geom_weighted=" << eb_fvm_rz_geom_weighted
-                << ", sum_V_RZ_eb_targets=" << sum_vrz_eb_targets
+        Print() << "diag_eb_flux_balance: sum_V_RZ_eb_targets=" << sum_vrz_eb_targets
                 << ", AEB_total=" << aeb_total
                 << ", q_EB_total_raw=" << q_total_raw
                 << ", q_EB_added=" << q_added
@@ -1342,8 +1577,10 @@ void MyTest::checkError() const
         return;
     }
 
-    MultiFab ex(phi.boxArray(), phi.DistributionMap(), 1, 0, MFInfo{}, *factory);
-    MultiFab err(phi.boxArray(), phi.DistributionMap(), 1, 0, MFInfo{}, *factory);
+    MultiFab ex(phi.boxArray(), phi.DistributionMap(), 1, 0,
+                MFInfo().SetArena(The_Managed_Arena()), *factory);
+    MultiFab err(phi.boxArray(), phi.DistributionMap(), 1, 0,
+                 MFInfo().SetArena(The_Managed_Arena()), *factory);
 
     auto dx = geom.CellSizeArray();
     auto plo = geom.ProbLoArray();
@@ -1420,18 +1657,21 @@ void MyTest::checkError() const
         Box const& bx = mfi.validbox();
         auto const& ea = err.const_array(mfi);
         auto const& ra = ex.const_array(mfi);
-        auto const& oa = owner->const_array(mfi);
-        auto const& ls = levset.const_array(mfi);
         auto const& ga = eb_node_geom.const_array(mfi);
         auto lo = lbound(bx);
         auto hi = ubound(bx);
         for (int j = lo.y; j <= hi.y; ++j) {
             for (int i = lo.x; i <= hi.x; ++i) {
-                if (oa(i,j,0) == 0 || ls(i,j,0) > 0.0_rt) { continue; }
+                Real x = plo[0] + Real(i)*dx[0];
+                Real y = plo[1] + Real(j)*dx[1];
+                bool const owner_node =
+                    (!periodic_x || i != nd.bigEnd(0)) &&
+                    (!periodic_y || j != nd.bigEnd(1));
+                if (!owner_node || y - eb_line_k*x - eb_line_b > Real(0.0)) { continue; }
                 Real V = ga(i,j,0,0);
                 if (V <= 0.0_rt) { continue; }
                 Real Veff = V;
-                if (rz_mode && eb_fvm_rz_metric_mode != 0) {
+                if (rz_mode) {
                     Real rnode = plo[0] + Real(i) * dx[0];
                     Real rcv = (plo[0] == Real(0.0) && i == ilo_nd)
                         ? Real(0.25) * dx[0]
@@ -1443,8 +1683,6 @@ void MyTest::checkError() const
                 err_l2_v_num += Veff * e * e;
                 err_l2_v_den += Veff * r * r;
 
-                Real x = plo[0] + Real(i)*dx[0];
-                Real y = plo[1] + Real(j)*dx[1];
                 Real d = std::abs(y - eb_line_k*x - eb_line_b) * inv_nrm;
                 int ib = 4;
                 if (d < h) { ib = 0; }

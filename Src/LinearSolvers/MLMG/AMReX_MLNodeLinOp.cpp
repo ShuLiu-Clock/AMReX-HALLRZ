@@ -1168,7 +1168,9 @@ MLNodeLinOp::setLevelBC (int amrlev, const MultiFab* levelbcdata,
                               (robinbc_a != nullptr && robinbc_b != nullptr && robinbc_f != nullptr),
                               "Robin BC data must be all nullptr or all non-null");
 
-    // Store Robin boundary data
+    // Store Robin boundary data.  The nodal convention is
+    // a*phi + b*dphi/dx_i = f with d/dx_i along the positive coordinate axis
+    // on both low and high physical domain faces.
     if (robinbc_a != nullptr && robinbc_b != nullptr && robinbc_f != nullptr) {
         constexpr int nfaces = 2*AMREX_SPACEDIM;
         const int robin_face_ncomp = nfaces*ncomp;
