@@ -1,0 +1,75 @@
+# WarpX HallRZ initial-field AMReX reproducer for EB-FVM RZ MG coarsening.
+# Geometry and BCs mirror /test/gpu_new/picmi MAIN.py/CONFIG.py/WALL.py handoff.
+
+n_cell_r = 2048
+n_cell_z = 2048
+max_grid_size = 128
+max_coarsening_level = 30
+
+r_lo = 0.0
+r_hi = 0.1024
+z_lo = 0.0
+z_hi = 0.1024
+
+hall_lob = 0.017
+hall_hib = 0.030
+hall_out = 0.019
+hall_cathode_rmin = 0.040
+hall_cathode_rmax = 0.045
+hall_cathode_potential = 0.0
+
+hall_print_geometry = 0
+hall_check_eb2 = 0
+hall_align_tol = 1.e-12
+hall_use_analytic_coarse_geom = 0
+hall_diag_coarse = 0
+hall_diag_coarse_max_level = 10
+
+hall_pic_source_smoke = 1
+hall_warpx_repro = 1
+hall_inlet_phi = 300.0
+hall_phi_inf = 0.0
+hall_source_mode = 0
+hall_source_amp = 0.0
+hall_source_lambda_r = 0.004
+hall_source_lambda_z = 0.006
+hall_source_exit_lambda = 0.003
+
+hall_eb_bc_type = 2
+hall_eb_robin_a0 = 1.0
+hall_eb_robin_a1 = 0.0
+hall_eb_robin_b0 = 1.0
+hall_eb_robin_b1 = 0.0
+
+# Axis Neumann, inlet Dirichlet(300 V), r-hi/z-hi Python open Robin(phi_inf=0).
+hall_robin_zhi = 1
+hall_robin_a_zhi = 1.0
+hall_robin_b_zhi = 1.0
+hall_robin_rhi = 1
+hall_robin_a_rhi = 1.0
+hall_robin_b_rhi = 1.0
+
+hall_repeat_solve = 0
+hall_repeat_count = 1
+hall_vary_source = 0
+hall_vary_eb_robin = 0
+hall_tol_ref_diag = 0
+hall_apply_exact_diag = 0
+
+# This reproducer intentionally lowers the guard to include small-Vratio MG levels.
+eb_fvm_rz_cut_coarsen_stop_tau = 1.e-4
+
+# Match the reported HallRZ solve controls.
+do_solve = 1
+sigma = 1.0
+eb_gn_scale = 1.0
+eb_len_mode = 1
+eb_flux_scale = 1.0
+diag_eb_flux_balance = 0
+
+verbose = 2
+bottom_verbose = 0
+hall_verbosity = 1
+max_iter = 100
+rel_tol = 1.e-6
+abs_tol = 0.0

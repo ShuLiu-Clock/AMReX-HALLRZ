@@ -5,6 +5,7 @@
 #include <AMReX_Array.H>
 #ifdef AMREX_USE_EB
 #include <AMReX_EBFabFactory.H>
+#include <AMReX_GpuContainers.H>
 #endif
 #include <AMReX_MLNodeLinOp.H>
 
@@ -110,6 +111,70 @@ namespace amrex
         [[nodiscard]] iMultiFab const* diagnosticGetDirichletMask (int amrlev, int mglev) const noexcept {
             return m_dirichlet_mask[amrlev][mglev].get();
         }
+        [[nodiscard]] MultiFab const* diagnosticGetEBFVMNodalGeometry
+            (int amrlev, int mglev) const noexcept
+        {
+            if (amrlev < 0 || amrlev >= static_cast<int>(m_eb_node_geom.size()) ||
+                mglev < 0 ||
+                mglev >= static_cast<int>(m_eb_node_geom[amrlev].size()))
+            {
+                return nullptr;
+            }
+            return m_eb_node_geom[amrlev][mglev].get();
+        }
+        [[nodiscard]] MultiFab const* diagnosticGetEBFVMOpRecords
+            (int amrlev, int mglev) const noexcept
+        {
+            if (amrlev < 0 || amrlev >= static_cast<int>(m_eb_fvm_op_records.size()) ||
+                mglev < 0 ||
+                mglev >= static_cast<int>(m_eb_fvm_op_records[amrlev].size()))
+            {
+                return nullptr;
+            }
+            return m_eb_fvm_op_records[amrlev][mglev].get();
+        }
+        [[nodiscard]] MultiFab const* diagnosticGetEBFVMFluxRecords
+            (int amrlev, int mglev) const noexcept
+        {
+            if (amrlev < 0 || amrlev >= static_cast<int>(m_eb_flux_records.size()) ||
+                mglev < 0 ||
+                mglev >= static_cast<int>(m_eb_flux_records[amrlev].size()))
+            {
+                return nullptr;
+            }
+            return m_eb_flux_records[amrlev][mglev].get();
+        }
+        [[nodiscard]] MultiFab const* diagnosticGetRobinBCDataMG
+            (int amrlev, int mglev) const noexcept
+        {
+            if (amrlev < 0 || amrlev >= static_cast<int>(m_robin_bcval_mg.size()) ||
+                mglev < 0 ||
+                mglev >= static_cast<int>(m_robin_bcval_mg[amrlev].size()))
+            {
+                return nullptr;
+            }
+            return m_robin_bcval_mg[amrlev][mglev].get();
+        }
+        [[nodiscard]] iMultiFab const* diagnosticGetRobinActiveMask
+            (int amrlev, int mglev) const noexcept
+        {
+            if (amrlev < 0 || amrlev >= static_cast<int>(m_robin_active_mask.size()) ||
+                mglev < 0 ||
+                mglev >= static_cast<int>(m_robin_active_mask[amrlev].size()))
+            {
+                return nullptr;
+            }
+            return m_robin_active_mask[amrlev][mglev].get();
+        }
+        [[nodiscard]] GpuArray<Real, AMREX_SPACEDIM> diagnosticGetSigma () const noexcept {
+            return m_sigma;
+        }
+        [[nodiscard]] Real diagnosticGetRZAlpha () const noexcept {
+            return m_rz_alpha;
+        }
+        [[nodiscard]] bool diagnosticIsRZ () const noexcept {
+            return m_rz != 0;
+        }
         // Redistribution mode for EB Neumann flux to nodal rhs:
         // 0: bilinear corner weights; 1: constrained least-squares (default).
         // 2: compatibility mode for 3D geometry-weighted redistribution; in 2D
@@ -166,6 +231,7 @@ namespace amrex
         {
             return (m_needs_update || MLNodeLinOp::needsUpdate());
         }
+        [[nodiscard]] BottomSolver getDefaultBottomSolver () const override;
         void update() override;
 
         void prepareForSolve() final;
@@ -231,6 +297,288 @@ namespace amrex
         // True for levels explicitly set via setEBNodalGeometry.  Those levels
         // must not be replaced by generic geometry coarsening.
         Vector<Vector<int>> m_eb_node_geom_user_provided;
+
+    public:
+        struct EBFVMAggregationStats {
+            Real min_theta = Real(0.0);
+            Real min_chi = Real(0.0);
+            Real min_diag = Real(0.0);
+            Real max_diag = Real(0.0);
+            Long active_count = 0;
+            Long healthy_count = 0;
+            Long sliver_count = 0;
+            Long dirichlet_count = 0;
+            Long covered_count = 0;
+            Long theta_lt_0p5_count = 0;
+            Long theta_lt_0p1_count = 0;
+            Long theta_lt_1e_2_count = 0;
+            Long theta_lt_1e_3_count = 0;
+            Long chi_lt_0p5_count = 0;
+            Long chi_lt_0p1_count = 0;
+            Long chi_lt_1e_2_count = 0;
+            Long active_chi_lt_0p5_count = 0;
+            Long active_chi_lt_0p1_count = 0;
+            Long active_chi_lt_1e_2_count = 0;
+            Long orphan_sliver_count = 0;
+            Long illegal_master_count = 0;
+            Real max_e_one_error = Real(0.0);
+        };
+
+        struct EBFVMGalerkinTailStats {
+            int cache_backend = 0; // 0: none, 1: dense Schur, 2: sparse local stencil
+            Long active_count = 0;
+            Long master_count = 0;
+            Long member_count = 0;
+            Long duplicate_count = 0;
+            Long inactive_count = 0;
+            Long aggregate_count = 0;
+            Long split_component_count = 0;
+            Long illegal_count = 0;
+            Long eb_touch_count = 0;
+            Long phys_bndry_touch_count = 0;
+            Long min_aggregate_size = std::numeric_limits<Long>::max();
+            Long max_aggregate_size = 0;
+            Real max_p_one_error = Real(0.0);
+            Long nlev = 0;
+            Long nf = 0;
+            Long nc = 0;
+            Long nnz_s = 0;
+            Long nnz_h = 0;
+            Long estimated_bytes = 0;
+            Real cache_build_seconds = Real(0.0);
+            int bottom_iterations = -1;
+            Real bottom_relative_residual = Real(-1.0);
+        };
+
+    private:
+        struct EBFVMGalerkinTailNode {
+            int i = 0;
+            int j = 0;
+            int k = 0;
+        };
+
+        struct EBFVMGalerkinTailCSR {
+            Vector<Long> offsets;
+            Vector<Long> cols;
+            Vector<Real> vals;
+            Gpu::DeviceVector<Long> d_offsets;
+            Gpu::DeviceVector<Long> d_cols;
+            Gpu::DeviceVector<Real> d_vals;
+
+            void clear () {
+                offsets.clear();
+                cols.clear();
+                vals.clear();
+                d_offsets.clear();
+                d_cols.clear();
+                d_vals.clear();
+            }
+
+            [[nodiscard]] Long nnz () const noexcept {
+                return static_cast<Long>(vals.size());
+            }
+
+            [[nodiscard]] Long nrow () const noexcept {
+                return offsets.empty() ? Long(0) : static_cast<Long>(offsets.size())-1;
+            }
+
+            [[nodiscard]] Long estimatedBytes () const noexcept {
+                return static_cast<Long>(offsets.size()+cols.size())*
+                    static_cast<Long>(sizeof(Long)) +
+                    static_cast<Long>(vals.size())*static_cast<Long>(sizeof(Real));
+            }
+
+            void copyToDevice () {
+                d_offsets.resize(offsets.size());
+                d_cols.resize(cols.size());
+                d_vals.resize(vals.size());
+                if (!offsets.empty()) {
+                    Gpu::copy(Gpu::hostToDevice, offsets.begin(), offsets.end(),
+                              d_offsets.begin());
+                }
+                if (!cols.empty()) {
+                    Gpu::copy(Gpu::hostToDevice, cols.begin(), cols.end(),
+                              d_cols.begin());
+                }
+                if (!vals.empty()) {
+                    Gpu::copy(Gpu::hostToDevice, vals.begin(), vals.end(),
+                              d_vals.begin());
+                }
+            }
+        };
+
+        struct EBFVMGalerkinTailDenseCache {
+            bool valid = false;
+            Long nlev = 0;
+            Long nf = 0;
+            Long nc = 0;
+            Long nnz_s = 0;
+            Long nnz_h = 0;
+            Real build_seconds = Real(0.0);
+            Vector<EBFVMGalerkinTailNode> level_nodes;
+            Vector<Long> f_dofs;
+            Vector<Long> c_dofs;
+            Vector<Real> aff_lu;
+            Vector<Long> aff_pivots;
+            Vector<Real> aff;
+            Vector<Real> acf;
+            Vector<Real> h;
+            Vector<Real> s;
+            Vector<Real> s_lu;
+            Vector<Long> s_pivots;
+            mutable Gpu::DeviceVector<Real> d_s;
+            mutable Gpu::DeviceVector<Real> d_h;
+            mutable Gpu::DeviceVector<Real> d_xc;
+            mutable Gpu::DeviceVector<Real> d_yc;
+            mutable Gpu::DeviceVector<Real> d_rf;
+            mutable Gpu::DeviceVector<Real> d_rc;
+            mutable Gpu::DeviceVector<Real> d_gf;
+            mutable Gpu::DeviceVector<Real> d_ef;
+
+            void clear () {
+                valid = false;
+                nlev = nf = nc = nnz_s = nnz_h = 0;
+                build_seconds = Real(0.0);
+                level_nodes.clear();
+                f_dofs.clear();
+                c_dofs.clear();
+                aff_lu.clear();
+                aff_pivots.clear();
+                aff.clear();
+                acf.clear();
+                h.clear();
+                s.clear();
+                s_lu.clear();
+                s_pivots.clear();
+                d_s.clear();
+                d_h.clear();
+                d_xc.clear();
+                d_yc.clear();
+                d_rf.clear();
+                d_rc.clear();
+                d_gf.clear();
+                d_ef.clear();
+            }
+        };
+
+        struct EBFVMGalerkinTailSparseCache {
+            bool valid = false;
+            Long nlev = 0;
+            Long nf = 0;
+            Long nc = 0;
+            Long nnz_s = 0;
+            Long nnz_h = 0;
+            Long estimated_bytes = 0;
+            Real build_seconds = Real(0.0);
+            int last_bottom_iterations = -1;
+            Real last_bottom_relative_residual = Real(-1.0);
+            Vector<EBFVMGalerkinTailNode> level_nodes;
+            Vector<Long> f_dofs;
+            Vector<Long> c_dofs;
+            Vector<Real> aff_lu;
+            Vector<Long> aff_pivots;
+            EBFVMGalerkinTailCSR aff;
+            EBFVMGalerkinTailCSR afc;
+            EBFVMGalerkinTailCSR acf;
+            EBFVMGalerkinTailCSR acc;
+            EBFVMGalerkinTailCSR h_rows;
+            EBFVMGalerkinTailCSR h_cols;
+            EBFVMGalerkinTailCSR s;
+            Vector<Real> s_lu;
+            Vector<Long> s_pivots;
+            mutable Gpu::DeviceVector<Real> d_xc;
+            mutable Gpu::DeviceVector<Real> d_yc;
+            mutable Gpu::DeviceVector<Real> d_rf;
+            mutable Gpu::DeviceVector<Real> d_rc;
+            mutable Gpu::DeviceVector<Real> d_gf;
+            mutable Gpu::DeviceVector<Real> d_ef;
+            mutable Long diagnostic_fold_calls = 0;
+            mutable Long diagnostic_expand_calls = 0;
+            mutable Long diagnostic_apply_calls = 0;
+            mutable Long diagnostic_direct_solve_calls = 0;
+            mutable Real diagnostic_last_direct_relres = Real(-1.0);
+
+            void clear () {
+                valid = false;
+                nlev = nf = nc = nnz_s = nnz_h = estimated_bytes = 0;
+                build_seconds = Real(0.0);
+                last_bottom_iterations = -1;
+                last_bottom_relative_residual = Real(-1.0);
+                level_nodes.clear();
+                f_dofs.clear();
+                c_dofs.clear();
+                aff_lu.clear();
+                aff_pivots.clear();
+                aff.clear();
+                afc.clear();
+                acf.clear();
+                acc.clear();
+                h_rows.clear();
+                h_cols.clear();
+                s.clear();
+                s_lu.clear();
+                s_pivots.clear();
+                d_xc.clear();
+                d_yc.clear();
+                d_rf.clear();
+                d_rc.clear();
+                d_gf.clear();
+                d_ef.clear();
+                diagnostic_fold_calls = 0;
+                diagnostic_expand_calls = 0;
+                diagnostic_apply_calls = 0;
+                diagnostic_direct_solve_calls = 0;
+                diagnostic_last_direct_relres = Real(-1.0);
+            }
+        };
+
+        bool m_eb_fvm_rz_aggregation_enabled = true;
+        int m_eb_fvm_rz_aggregation_mode = 1; // 0: bottom-only, 1: all eligible MG levels
+        Real m_eb_fvm_rz_aggregation_theta_target = Real(0.57);
+        Real m_eb_fvm_rz_aggregation_geom_trigger_tau = Real(1.e-2);
+        Real m_eb_fvm_rz_aggregation_geom_guard_tau = Real(1.e-3);
+        int m_eb_fvm_rz_aggregation_max_hops = 4;
+        int m_eb_fvm_rz_aggregation_verbose = 0;
+        Long m_eb_fvm_rz_aggregation_max_level_active_count = 5000;
+        Long m_eb_fvm_rz_aggregation_max_sliver_count = 64;
+        int m_eb_fvm_rz_aggregated_bottom_amrlev = -1;
+        int m_eb_fvm_rz_aggregated_bottom_mglev = -1;
+        bool m_eb_fvm_rz_aggregated_bottom_valid = false;
+        Vector<Vector<int>> m_eb_fvm_agg_level_valid;
+        Vector<Vector<std::unique_ptr<iMultiFab>>> m_eb_fvm_agg_class;
+        Vector<Vector<std::unique_ptr<iMultiFab>>> m_eb_fvm_agg_master;
+        mutable Vector<Vector<std::unique_ptr<iMultiFab>>> m_eb_fvm_agg_owner_mask;
+        mutable Vector<Vector<std::unique_ptr<MultiFab>>> m_eb_fvm_agg_apply_in_full;
+        mutable Vector<Vector<std::unique_ptr<MultiFab>>> m_eb_fvm_agg_apply_out_full;
+        mutable Vector<Vector<std::unique_ptr<MultiFab>>> m_eb_fvm_agg_fold_sliver_inc;
+        bool m_eb_fvm_rz_galerkin_tail_enabled = false;
+        int m_eb_fvm_rz_galerkin_tail_production = 0;
+        int m_eb_fvm_rz_galerkin_tail_direct_bottom = 0;
+        int m_eb_fvm_rz_galerkin_tail_vcycle_bottom = 0;
+        int m_eb_fvm_rz_galerkin_tail_backend = 1; // 0: dense_schur, 1: sparse_local
+        int m_eb_fvm_rz_galerkin_tail_verbose = 0;
+        int m_eb_fvm_rz_galerkin_tail_tile_size = 2;
+        int m_eb_fvm_rz_galerkin_tail_restriction_mode = 1; // 0: weighted Galerkin, 1: sampled core rows
+        Long m_eb_fvm_rz_galerkin_tail_max_dof = 2000;
+        int m_eb_fvm_rz_galerkin_tail_boundary_width = 1;
+        int m_eb_fvm_rz_galerkin_tail_protect_eb = 1;
+        int m_eb_fvm_rz_galerkin_tail_protect_sliver = 1;
+        Real m_eb_fvm_rz_galerkin_tail_sliver_theta = Real(1.e-2);
+        Real m_eb_fvm_rz_galerkin_tail_damping = Real(1.0);
+        int m_eb_fvm_rz_galerkin_tail_amrlev = -1;
+        int m_eb_fvm_rz_galerkin_tail_mglev = -1;
+        bool m_eb_fvm_rz_galerkin_tail_valid = false;
+        std::unique_ptr<iMultiFab> m_eb_fvm_tail_class;
+        std::unique_ptr<iMultiFab> m_eb_fvm_tail_master;
+        std::unique_ptr<iMultiFab> m_eb_fvm_tail_agg_size;
+        std::unique_ptr<iMultiFab> m_eb_fvm_tail_index;
+        mutable std::unique_ptr<iMultiFab> m_eb_fvm_tail_owner_mask;
+        mutable std::unique_ptr<MultiFab> m_eb_fvm_tail_level_weight_mask;
+        mutable std::unique_ptr<MultiFab> m_eb_fvm_tail_apply_in_eff;
+        mutable std::unique_ptr<MultiFab> m_eb_fvm_tail_apply_out_eff;
+        mutable std::unique_ptr<MultiFab> m_eb_fvm_tail_fold_inc;
+        mutable EBFVMGalerkinTailDenseCache m_eb_fvm_tail_dense_cache;
+        mutable EBFVMGalerkinTailSparseCache m_eb_fvm_tail_sparse_cache;
         int m_eb_inhomog_neumann_length_mode = 1;
         Real m_eb_inhomog_neumann_flux_scale = Real(1.0);
         int m_eb_inhomog_neumann_redist_mode = 1;
@@ -255,6 +603,92 @@ namespace amrex
         void clearEBFVMOpRecords (int amrlev) noexcept;
         void clearEBFVMFluxGeomRecords (int amrlev) noexcept;
         void clearEBFVMFluxRecords (int amrlev) noexcept;
+        void clearEBFVMAggregation () noexcept;
+        void readEBFVMAggregationParameters ();
+        void clearEBFVMGalerkinTail () noexcept;
+        void readEBFVMGalerkinTailParameters ();
+        [[nodiscard]] bool isAggregatedLevel (int amrlev, int mglev) const noexcept;
+        [[nodiscard]] bool isAggregatedBottom (int amrlev, int mglev) const noexcept;
+        [[nodiscard]] bool isGalerkinTailBottom (int amrlev, int mglev) const noexcept;
+        [[nodiscard]] bool buildEBFVMGalerkinTailDenseCache ();
+        [[nodiscard]] bool buildEBFVMGalerkinTailSparseCache ();
+        void FapplyGalerkinTailDenseBottom (MultiFab& out, MultiFab const& in) const;
+        [[nodiscard]] bool solveGalerkinTailDenseBottom (MultiFab& sol,
+                                                         MultiFab const& rhs) const;
+        void foldGalerkinTailDenseBottom (MultiFab& dst, MultiFab const& src) const;
+        void expandGalerkinTailDenseBottom (MultiFab& dst, MultiFab const& src) const;
+
+    public:
+        // CUDA extended device lambdas cannot be enclosed by private/protected
+        // member functions under nvcc.  These helpers are still implementation
+        // details and should not be called by external solver users.
+        [[nodiscard]] EBFVMAggregationStats analyzeEBFVMAggregationLevel
+            (int amrlev, int mglev, bool build_relation);
+        [[nodiscard]] EBFVMAggregationStats summarizeEBFVMAggregationLevel
+            (int amrlev, int mglev) const;
+        [[nodiscard]] EBFVMGalerkinTailStats summarizeEBFVMGalerkinTailBottom () const;
+        void buildEBFVMGalerkinTailBottom ();
+        [[nodiscard]] bool diagnosticIsEBFVMAggregatedLevel
+            (int amrlev, int mglev) const noexcept
+        { return isAggregatedLevel(amrlev, mglev); }
+        [[nodiscard]] iMultiFab const* diagnosticGetEBFVMAggregationClass
+            (int amrlev, int mglev) const noexcept
+        {
+            if (amrlev < 0 || amrlev >= static_cast<int>(m_eb_fvm_agg_class.size()) ||
+                mglev < 0 ||
+                mglev >= static_cast<int>(m_eb_fvm_agg_class[amrlev].size()))
+            {
+                return nullptr;
+            }
+            return m_eb_fvm_agg_class[amrlev][mglev].get();
+        }
+        [[nodiscard]] iMultiFab const* diagnosticGetEBFVMAggregationMaster
+            (int amrlev, int mglev) const noexcept
+        {
+            if (amrlev < 0 || amrlev >= static_cast<int>(m_eb_fvm_agg_master.size()) ||
+                mglev < 0 ||
+                mglev >= static_cast<int>(m_eb_fvm_agg_master[amrlev].size()))
+            {
+                return nullptr;
+            }
+            return m_eb_fvm_agg_master[amrlev][mglev].get();
+        }
+        void applyEBFVMAggregationBottomDotMask ();
+        void applyEBFVMGalerkinTailBottomDotMask ();
+        void foldAggregatedLevel (int amrlev, int mglev, MultiFab& dst,
+                                  MultiFab const& src) const;
+        void foldAggregatedBottom (MultiFab& dst, MultiFab const& src) const;
+        void expandAggregatedLevel (int amrlev, int mglev, MultiFab& dst,
+                                    MultiFab const& src) const;
+        void expandAggregatedBottom (MultiFab& dst, MultiFab const& src) const;
+        [[nodiscard]] Real dotAggregatedLevel (int amrlev, int mglev,
+                                               MultiFab const& x,
+                                               MultiFab const& y,
+                                               bool local) const;
+        void expandGalerkinTailBottom (MultiFab& dst, MultiFab const& src) const;
+        void foldGalerkinTailBottom (MultiFab& dst, MultiFab const& src) const;
+        void maskGalerkinTailBottom (MultiFab& mf) const;
+        [[nodiscard]] Real dotGalerkinTailExpandedBottom (MultiFab const& x,
+                                                          MultiFab const& y,
+                                                          bool local) const;
+        void FapplyFull (int amrlev, int mglev, MultiFab& out, MultiFab const& in) const;
+        void FapplyGalerkinTailSparseBottom (MultiFab& out, MultiFab const& in) const;
+        void foldGalerkinTailSparseBottom (MultiFab& dst, MultiFab const& src) const;
+        void expandGalerkinTailSparseBottom (MultiFab& dst, MultiFab const& src) const;
+        [[nodiscard]] bool solveGalerkinTailSparseBottom (MultiFab& sol,
+                                                          MultiFab const& rhs) const;
+        void FapplyGalerkinTailBottom (int amrlev, int mglev, MultiFab& out,
+                                       MultiFab const& in) const;
+        void FapplyAggregatedLevel (int amrlev, int mglev, MultiFab& out,
+                                    MultiFab const& in) const;
+        void FapplyAggregatedBottom (int amrlev, int mglev, MultiFab& out,
+                                     MultiFab const& in) const;
+        void FsmoothAggregatedLevel (int amrlev, int mglev, MultiFab& sol,
+                                     MultiFab const& rhs) const;
+        void FsmoothAggregatedBottom (int amrlev, int mglev, MultiFab& sol,
+                                      MultiFab const& rhs) const;
+
+    private:
 #endif
         [[nodiscard]] bool useEBFVM (int amrlev, int mglev) const noexcept;
     };
